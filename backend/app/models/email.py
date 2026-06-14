@@ -19,7 +19,6 @@ class SentimentOption(Base):
     color      = Column(String(30))                                 # tailwind color token for UI
     sort_order = Column(SmallInteger, default=0)
 
-
 class PriorityOption(Base):
     __tablename__ = "priority_options"
 
@@ -30,7 +29,6 @@ class PriorityOption(Base):
     score      = Column(SmallInteger)                               # 4=critical … 1=low
     sort_order = Column(SmallInteger, default=0)
 
-
 class CategoryOption(Base):
     __tablename__ = "category_options"
 
@@ -39,7 +37,6 @@ class CategoryOption(Base):
     label       = Column(String(50), nullable=False)
     description = Column(Text)
     sort_order  = Column(SmallInteger, default=0)
-
 
 class EmailIntegration(Base):
     __tablename__ = "email_integrations"
@@ -55,7 +52,6 @@ class EmailIntegration(Base):
     updated_at    = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     emails = relationship("Email", back_populates="integration")
-
 
 class Email(Base):
     __tablename__ = "emails"
@@ -81,7 +77,6 @@ class Email(Base):
     analysis    = relationship("EmailAnalysis", back_populates="email", uselist=False, cascade="all, delete-orphan")
     notifications = relationship("Notification", back_populates="email", cascade="all, delete-orphan")
     replies     = relationship("EmailReply", back_populates="email", cascade="all, delete-orphan")
-
 
 class EmailAnalysis(Base):
     __tablename__ = "email_analyses"
@@ -120,7 +115,6 @@ class EmailAnalysis(Base):
 
     email = relationship("Email", back_populates="analysis")
 
-
 class Notification(Base):
     __tablename__ = "notifications"
 
@@ -133,7 +127,6 @@ class Notification(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     email = relationship("Email", back_populates="notifications")
-
 
 class EmailReply(Base):
     __tablename__ = "email_replies"
@@ -160,3 +153,25 @@ class AllowedDomain(Base):
     is_active  = Column(Boolean, default=True, nullable=False)
     notes      = Column(String(500))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+# ── Response / SLA tracking ───────────────────────────────────
+
+class EmailResponseTracker(Base):
+    """Tracks whether each inbound email has been replied to and how fast."""
+    __tablename__ = "email_response_tracker"
+
+    id                     = Column(Integer, primary_key=True, autoincrement=True)
+    email_id               = Column(Integer, ForeignKey("emails.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    reply_id               = Column(Integer, ForeignKey("email_replies.id", ondelete="SET NULL"), nullable=True)
+    responded_by_user_id   = Column(Integer, nullable=True)   # soft ref to users.id
+    status                 = Column(String(20), default="pending", index=True)
+    # pending | replied | escalated | ignored
+    first_response_minutes = Column(Integer)   # minutes from received_at → first sent reply
+    escalated_to           = Column(String(100))
+    sla_breach             = Column(Boolean, default=False)   # True if response exceeded SLA
+    notes                  = Column(Text)
+    created_at             = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at             = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    email = relationship("Email", foreign_keys=[email_id])

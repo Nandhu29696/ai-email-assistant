@@ -45,12 +45,41 @@ def create_reply(
         subject=payload.subject or f"Re: {email_obj.subject}",
         body=payload.body,
         attachments_json=payload.attachments or [],
-        is_draft=not payload.send,
-        sent_at=datetime.now(timezone.utc) if payload.send else None,
+        is_draft=True,
+        sent_at=None,
     )
     db.add(reply)
     db.commit()
     db.refresh(reply)
+
+    if payload.send:
+        sent_ok, err = send_reply_via_gmail(email_obj, reply)
+
+        if not sent_ok:
+
+            if err == "invalid_scope":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Gmail integration is missing gmail.send permission. Reconnect Gmail."
+                )
+
+            if err == "rate_limit_exceeded":
+                raise HTTPException(
+                    status_code=429,
+                    detail="Gmail sending limit exceeded. Please wait a few minutes and try again."
+                )
+
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to send reply: {err}"
+            )
+
+        reply.is_draft = False
+        reply.sent_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(reply)
+
     return reply
 
 
@@ -76,7 +105,21 @@ def update_reply(
         reply.subject = payload.subject
     reply.body = payload.body
     reply.attachments_json = payload.attachments or reply.attachments_json
+
     if payload.send:
+        email_obj = db.query(Email).filter(Email.id == email_id).first()
+        if not email_obj:
+            raise HTTPException(status_code=404, detail="Email not found")
+
+        sent_ok, err = send_reply_via_gmail(email_obj, reply)
+        if not sent_ok:
+            if "invalid_scope" in (err or ""):
+                raise HTTPException(
+                    status_code=502,
+                    detail="Send failed: integration missing `gmail.send` scope — reauthorize the Gmail integration with send permission",
+                )
+            raise HTTPException(status_code=502, detail=f"Failed to send reply: {err}")
+
         reply.is_draft = False
         reply.sent_at = datetime.now(timezone.utc)
 

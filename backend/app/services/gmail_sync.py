@@ -9,7 +9,7 @@ import asyncio
 import base64
 import email as email_lib
 import email.utils
-from datetime import datetime
+from datetime import datetime, timezone
 
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
@@ -21,6 +21,18 @@ from app.models.email import Email, EmailIntegration, AllowedDomain
 # Cap concurrent AI-pipeline tasks so we never hold more than this
 # many DB connections simultaneously for analysis work.
 _analysis_semaphore = asyncio.Semaphore(3)
+
+
+def _mark_message_read(service, msg_id: str) -> None:
+    """Best-effort: remove UNREAD label so blocked messages are not reprocessed forever."""
+    try:
+        service.users().messages().modify(
+            userId="me",
+            id=msg_id,
+            body={"removeLabelIds": ["UNREAD"]},
+        ).execute()
+    except Exception as exc:
+        logger.warning(f"[gmail_sync] Failed to mark blocked message {msg_id} as read: {exc}")
 
 
 # ── Body extraction ───────────────────────────────────────────
@@ -48,18 +60,19 @@ def _extract_gmail_body(payload: dict) -> tuple[str, str]:
 
 
 # ── Per-integration sync ──────────────────────────────────────
-
 async def sync_gmail_integration(integration_id: int) -> int:
     """
     Fetch unread emails for one Gmail integration.
-    Saves new ones to the DB and queues AI analysis.
-    Returns the number of new emails stored.
+    Saves new emails to DB, marks Gmail messages as read,
+    and queues AI analysis.
     """
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
 
-    # ── Phase 1: load integration credentials (short DB open) ──────────
+    # ---------------------------------------------------------
+    # Load integration
+    # ---------------------------------------------------------
     db = SessionLocal()
     try:
         integration = (
@@ -71,13 +84,15 @@ async def sync_gmail_integration(integration_id: int) -> int:
             )
             .first()
         )
+
         if not integration or not integration.access_token:
             return 0
 
-        access_token   = integration.access_token
-        refresh_token  = integration.refresh_token
+        access_token = integration.access_token
+        refresh_token = integration.refresh_token
         recipient_addr = integration.email_address
-        int_uuid       = integration.id
+        integration_pk = integration.id
+
     finally:
         db.close()
 
@@ -89,154 +104,334 @@ async def sync_gmail_integration(integration_id: int) -> int:
         client_secret=settings.GMAIL_CLIENT_SECRET,
         scopes=[
             "openid",
-            "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/gmail.modify",
+            "https://www.googleapis.com/auth/gmail.send",
         ],
     )
 
-    # Refresh token if expired; persist new token with a short DB open
+    # ---------------------------------------------------------
+    # Refresh token
+    # ---------------------------------------------------------
     if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-        db2 = SessionLocal()
         try:
-            row = db2.query(EmailIntegration).filter(EmailIntegration.id == int_uuid).first()
-            if row:
-                row.access_token = creds.token
-                db2.commit()
-        finally:
-            db2.close()
+            creds.refresh(Request())
 
-    service = build("gmail", "v1", credentials=creds)
+            db2 = SessionLocal()
+            try:
+                row = (
+                    db2.query(EmailIntegration)
+                    .filter(EmailIntegration.id == integration_pk)
+                    .first()
+                )
 
-    # ── Phase 2: fetch message list from Gmail API (no DB held) ──────────
-    result = (
-        service.users()
-        .messages()
-        .list(userId="me", q="is:unread", maxResults=50)
-        .execute()
-    )
+                if row:
+                    row.access_token = creds.token
+                    db2.commit()
+
+            finally:
+                db2.close()
+
+            logger.info(
+                f"[gmail_sync] Token refreshed for {recipient_addr}"
+            )
+
+        except Exception as exc:
+            logger.error(
+                f"[gmail_sync] Token refresh failed for {recipient_addr}: {exc}"
+            )
+            return 0
+
+    # ---------------------------------------------------------
+    # Gmail service
+    # ---------------------------------------------------------
+    try:
+        service = build(
+            "gmail",
+            "v1",
+            credentials=creds,
+            cache_discovery=False,
+        )
+    except Exception as exc:
+        logger.error(
+            f"[gmail_sync] Failed to build Gmail service: {exc}"
+        )
+        return 0
+
+    # ---------------------------------------------------------
+    # Load whitelist once
+    # ---------------------------------------------------------
+    db_domains = SessionLocal()
+    try:
+        allowed_domains = {
+            d.domain.lower().strip()
+            for d in db_domains.query(AllowedDomain)
+            .filter(AllowedDomain.is_active == True)
+            .all()
+        }
+    finally:
+        db_domains.close()
+
+    # ---------------------------------------------------------
+    # Fetch unread emails
+    # ---------------------------------------------------------
+    try:
+        result = (
+            service.users()
+            .messages()
+            .list(
+                userId="me",
+                q="is:unread in:inbox",
+                maxResults=50,
+            )
+            .execute()
+        )
+    except Exception as exc:
+        logger.error(
+            f"[gmail_sync] Failed to fetch unread messages: {exc}"
+        )
+        return 0
+
     messages = result.get("messages", [])
+
     if not messages:
         return 0
 
-    # ── Phase 3: for each message, check DB and insert if new ────────────
     new_count = 0
-    new_email_ids = []
+    new_email_ids: list[int] = []
 
     for msg_meta in messages:
-        msg_id = msg_meta["id"]
+        gmail_msg_id = msg_meta["id"]
 
-        # Short DB open: check for duplicate
-        db3 = SessionLocal()
-        try:
-            if db3.query(Email).filter(Email.message_id == msg_id).first():
-                continue
-        finally:
-            db3.close()
-
-        # Fetch full message from Gmail API (network, no DB held)
+        # -----------------------------------------------------
+        # Fetch full message
+        # -----------------------------------------------------
         try:
             msg = (
                 service.users()
                 .messages()
-                .get(userId="me", id=msg_id, format="full")
+                .get(
+                    userId="me",
+                    id=gmail_msg_id,
+                    format="full",
+                )
                 .execute()
             )
+
         except Exception as exc:
-            logger.warning(f"[gmail_sync] Could not fetch message {msg_id}: {exc}")
+            logger.warning(
+                f"[gmail_sync] Failed to fetch message {gmail_msg_id}: {exc}"
+            )
             continue
 
         headers = {
             h["name"]: h["value"]
             for h in msg.get("payload", {}).get("headers", [])
         }
-        subject     = headers.get("Subject", "(no subject)")
-        from_raw    = headers.get("From", "")
-        date_str    = headers.get("Date", "")
-        thread_id   = msg.get("threadId")
 
-        sender_name, sender_email_addr = email_lib.utils.parseaddr(from_raw)
+        subject = headers.get("Subject", "(no subject)")
+        from_raw = headers.get("From", "")
+        date_str = headers.get("Date", "")
+        thread_id = msg.get("threadId")
 
-        # ── Domain whitelist check ────────────────────────────────────
-        sender_domain = sender_email_addr.split("@")[-1].lower() if "@" in sender_email_addr else ""
-        db_dom = SessionLocal()
+        message_id_header = (
+            headers.get("Message-ID", "")
+            .strip()
+            .strip("<>")
+        )
+
+        stored_message_id = (
+            message_id_header or gmail_msg_id
+        )
+
+        sender_name, sender_email = (
+            email_lib.utils.parseaddr(from_raw)
+        )
+
+        sender_domain = (
+            sender_email.split("@")[-1].lower()
+            if "@" in sender_email
+            else ""
+        )
+
+        # -----------------------------------------------------
+        # Duplicate check
+        # -----------------------------------------------------
+        db_check = SessionLocal()
         try:
-            active_domain_count = (
-                db_dom.query(AllowedDomain)
-                .filter(AllowedDomain.is_active == True)
-                .count()
-            )
-            is_allowed = (
-                db_dom.query(AllowedDomain)
+            existing_email = (
+                db_check.query(Email)
                 .filter(
-                    AllowedDomain.domain == sender_domain,
-                    AllowedDomain.is_active == True,
+                    Email.message_id == stored_message_id
                 )
                 .first()
-                is not None
             )
-        finally:
-            db_dom.close()
 
-        if active_domain_count > 0 and not is_allowed:
-            logger.info(
-                f"[gmail_sync] Blocked email from {sender_email_addr} (domain not in whitelist)"
-            )
-            _send_domain_rejection(service, msg_id, sender_email_addr, recipient_addr, subject, thread_id)
-            continue
-        # ─────────────────────────────────────────────────────────────
-
-        try:
-            received_at = email_lib.utils.parsedate_to_datetime(date_str)
-        except Exception:
-            received_at = datetime.utcnow()
-
-        plain, html = _extract_gmail_body(msg.get("payload", {}))
-
-        # Short DB open: insert the new email row
-        db4 = SessionLocal()
-        try:
-            # Guard against race condition: check again inside the same session
-            if db4.query(Email).filter(Email.message_id == msg_id).first():
+            if existing_email:
+                _mark_message_read(
+                    service,
+                    gmail_msg_id,
+                )
                 continue
+
+        finally:
+            db_check.close()
+
+        # -----------------------------------------------------
+        # Domain whitelist
+        # -----------------------------------------------------
+        is_allowed = (
+            not allowed_domains
+            or sender_domain in allowed_domains
+        )
+
+        if not is_allowed:
+
+            logger.info(
+                f"[gmail_sync] Blocked email from "
+                f"{sender_email} ({sender_domain})"
+            )
+
+            sender_lower = sender_email.lower()
+
+            is_system_sender = (
+                sender_lower.startswith("mailer-daemon")
+                or sender_lower.startswith("postmaster")
+                or "noreply" in sender_lower
+                or "no-reply" in sender_lower
+                or sender_domain
+                in {
+                    "google.com",
+                    "googlemail.com",
+                    "accounts.google.com",
+                }
+            )
+
+            if not is_system_sender:
+                try:
+                    _send_domain_rejection(
+                        service,
+                        gmail_msg_id,
+                        sender_email,
+                        recipient_addr,
+                        subject,
+                        thread_id,
+                        message_id_header,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"[gmail_sync] Auto-reply failed: {exc}"
+                    )
+
+            _mark_message_read(
+                service,
+                gmail_msg_id,
+            )
+            continue
+
+        # -----------------------------------------------------
+        # Parse date/body
+        # -----------------------------------------------------
+        try:
+            received_at = (
+                email_lib.utils.parsedate_to_datetime(
+                    date_str
+                )
+            )
+        except Exception:
+            received_at = datetime.now(
+                timezone.utc
+            )
+
+        plain, html = _extract_gmail_body(
+            msg.get("payload", {})
+        )
+
+        # -----------------------------------------------------
+        # Save email
+        # -----------------------------------------------------
+        db_email = SessionLocal()
+
+        try:
             email_obj = Email(
-                message_id=msg_id,
-                integration_id=int_uuid,
+                message_id=stored_message_id,
+                integration_id=integration_pk,
                 subject=subject,
                 sender_name=sender_name,
-                sender_email=sender_email_addr,
+                sender_email=sender_email,
                 recipient_email=recipient_addr,
                 body_plain=plain,
                 body_html=html,
                 received_at=received_at,
                 thread_id=thread_id,
             )
-            db4.add(email_obj)
-            db4.commit()
-            db4.refresh(email_obj)
-            new_email_ids.append(email_obj.id)
-            new_count += 1
-            logger.info(
-                f"[gmail_sync] New email saved: '{subject[:60]}' from {sender_email_addr}"
-            )
-        except IntegrityError:
-            # Another concurrent sync inserted the same message first.
-            db4.rollback()
-            continue
-        except Exception as exc:
-            logger.error(f"[gmail_sync] Failed to insert email {msg_id}: {exc}")
-            db4.rollback()
-        finally:
-            db4.close()
 
-    # ── Phase 4: schedule analysis AFTER all DB sessions are closed ──────
-    for eid in new_email_ids:
-        _schedule_analysis(eid)
+            db_email.add(email_obj)
+            db_email.commit()
+            db_email.refresh(email_obj)
+
+            try:
+                _mark_message_read(service, gmail_msg_id)
+            except Exception as exc:
+                logger.warning(
+                    f"[gmail_sync] Failed to mark {gmail_msg_id} read: {exc}"
+                )
+
+            new_email_ids.append(
+                email_obj.id
+            )
+            new_count += 1
+
+            logger.info(
+                f"[gmail_sync] Saved email "
+                f"'{subject[:60]}' "
+                f"from {sender_email}"
+            )
+
+        except IntegrityError:
+            db_email.rollback()
+
+            try:
+                _mark_message_read(
+                    service,
+                    gmail_msg_id,
+                )
+            except Exception:
+                pass
+
+            logger.info(
+                f"[gmail_sync] Duplicate email skipped: "
+                f"{stored_message_id}"
+            )
+
+        except Exception as exc:
+            db_email.rollback()
+
+            logger.error(
+                f"[gmail_sync] Failed to save email "
+                f"{gmail_msg_id}: {exc}"
+            )
+
+        finally:
+            db_email.close()
+
+    # ---------------------------------------------------------
+    # Queue AI analysis
+    # ---------------------------------------------------------
+    for email_id in new_email_ids:
+        _schedule_analysis(email_id)
 
     return new_count
 
 
-def _send_domain_rejection(service, msg_id: str, sender_addr: str, my_addr: str, subject: str, thread_id: str | None):
+def _send_domain_rejection(
+    service,
+    sender_addr: str,
+    my_addr: str,
+    subject: str,
+    thread_id: str | None,
+    message_id_header: str | None,
+):
     """Send an auto-reply via Gmail API telling the sender they are not allowed."""
     import email as _email_lib
     from email.mime.text import MIMEText
@@ -252,9 +447,9 @@ def _send_domain_rejection(service, msg_id: str, sender_addr: str, my_addr: str,
     msg["To"]      = sender_addr
     msg["From"]    = my_addr
     msg["Subject"] = f"Re: {subject}"
-    if thread_id:
-        msg["In-Reply-To"] = msg_id
-        msg["References"]  = msg_id
+    if thread_id and message_id_header:
+        msg["In-Reply-To"] = message_id_header
+        msg["References"] = message_id_header
 
     import base64 as _b64
     raw = _b64.urlsafe_b64encode(msg.as_bytes()).decode()
@@ -263,10 +458,40 @@ def _send_domain_rejection(service, msg_id: str, sender_addr: str, my_addr: str,
         send_body["threadId"] = thread_id
 
     try:
-        service.users().messages().send(userId="me", body=send_body).execute()
-        logger.info(f"[gmail_sync] Domain rejection auto-reply sent to {sender_addr}")
+        next_page_token = None
+        while True:
+            result = (
+                service.users()
+                .messages()
+                .list(
+                    userId="me",
+                    q="is:unread in:inbox",
+                    maxResults=100,
+                    pageToken=next_page_token,
+                )
+                .execute()
+            )
+
+            messages.extend(result.get("messages", []))
+
+            next_page_token = result.get("nextPageToken")
+
+            if not next_page_token:
+                break
+
+        logger.info(
+            f"[gmail_sync] Domain rejection auto-reply sent to {sender_addr}"
+        )
+
     except Exception as exc:
-        logger.warning(f"[gmail_sync] Failed to send domain rejection reply: {exc}")
+        if "rateLimitExceeded" in str(exc):
+            logger.warning(
+                "[gmail_sync] Gmail send limit exceeded"
+            )
+        else:
+            logger.warning(
+                f"[gmail_sync] Failed to send domain rejection reply: {exc}"
+            )
 
 
 def _schedule_analysis(email_id):
@@ -313,23 +538,27 @@ async def sync_all_gmail():
 
 
 # ── Background poller ─────────────────────────────────────────
-
 async def start_email_poller():
-    """
-    Long-running asyncio task started at server startup.
-    Polls Gmail every FETCH_INTERVAL_SECONDS (default 300 s / 5 min).
-    """
     logger.info(
-        f"[gmail_sync] Email poller started — interval={settings.FETCH_INTERVAL_SECONDS}s"
+        f"[gmail_sync] Email poller started — "
+        f"interval={settings.FETCH_INTERVAL_SECONDS}s"
     )
-    # Initial sync immediately on startup
+
     try:
-        await sync_all_gmail()
-    except Exception as exc:
-        logger.error(f"[gmail_sync] Initial sync error: {exc}")
-    while True:
-        await asyncio.sleep(settings.FETCH_INTERVAL_SECONDS)
-        try:
-            await sync_all_gmail()
-        except Exception as exc:
-            logger.error(f"[gmail_sync] Poller error: {exc}")
+        while True:
+            try:
+                await sync_all_gmail()
+            except Exception as exc:
+                logger.error(
+                    f"[gmail_sync] Poller cycle failed: {exc}"
+                )
+
+            await asyncio.sleep(
+                settings.FETCH_INTERVAL_SECONDS
+            )
+
+    except asyncio.CancelledError:
+        logger.info(
+            "[gmail_sync] Email poller stopped"
+        )
+        raise

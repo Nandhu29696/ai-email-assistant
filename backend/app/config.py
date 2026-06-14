@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     DB_PASSWORD: str = "1234"
     DB_TYPE: str = "postgresql"   # postgresql | mysql
 
+
+
     # Computed at startup – do not set manually; use DB_* fields instead
     DATABASE_URL: str = ""
 

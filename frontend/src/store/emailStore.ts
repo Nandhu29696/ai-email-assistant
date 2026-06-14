@@ -6,7 +6,7 @@ interface EmailStore {
   notifications: Notification[];
   unreadCount: number;
   addNotification: (n: Notification) => void;
-  markNotificationRead: (id: number) => void;
+  markNotificationRead: (id: string | number) => void;
   setNotifications: (notifications: Notification[]) => void;
 
   // Filter state
@@ -30,7 +30,7 @@ export const useEmailStore = create<EmailStore>((set) => ({
   markNotificationRead: (id) =>
     set((state) => ({
       notifications: state.notifications.map((n) =>
-        n.id === id ? { ...n, is_read: true } : n
+        String(n.id) === String(id) ? { ...n, is_read: true } : n
       ),
       unreadCount: Math.max(0, state.unreadCount - 1),
     })),

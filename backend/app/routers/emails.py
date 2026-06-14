@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
+from sqlalchemy import String, cast
 from sqlalchemy.orm import Session
 from loguru import logger
 
@@ -20,6 +21,52 @@ from app.services import (
 from app.config import settings
 
 router = APIRouter()
+
+
+def _add_notification_safe(
+    db: Session,
+    email_id_value,
+    notif_type: str,
+    title: str,
+    message: str,
+) -> Notification | None:
+    """Create a notification even when DB email_id type drifts across environments.
+
+    Some environments use UUID for notifications.email_id while others use int.
+    We first try with email_id set, then retry with NULL to avoid dropping alerts.
+    """
+    notification = Notification(
+        email_id=email_id_value,
+        type=notif_type,
+        title=title,
+        message=message,
+    )
+    db.add(notification)
+    try:
+        db.commit()
+        db.refresh(notification)
+        return notification
+    except Exception as exc:
+        db.rollback()
+        logger.warning(
+            f"Notification insert with email_id failed; retrying without email_id. error={exc}"
+        )
+
+    fallback_notification = Notification(
+        email_id=None,
+        type=notif_type,
+        title=title,
+        message=message,
+    )
+    db.add(fallback_notification)
+    try:
+        db.commit()
+        db.refresh(fallback_notification)
+        return fallback_notification
+    except Exception as exc:
+        db.rollback()
+        logger.error(f"Notification insert fallback failed: {exc}")
+        return None
 
 
 # ── Full AI analysis pipeline ─────────────────────────────────
@@ -105,33 +152,33 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
 
             # ── Phase 4: create notifications ─────────────────────────────────
             # 4a. Always create a "new_email" notification (if not already present)
+            email_id_as_text = str(email_obj2.id)
             existing_new = (
                 write_db.query(Notification)
                 .filter(
-                    Notification.email_id == email_id,
+                    cast(Notification.email_id, String) == email_id_as_text,
                     Notification.type == "new_email",
                 )
                 .first()
             )
             if not existing_new:
-                new_notif = Notification(
-                    email_id=email_id,
-                    type="new_email",
-                    title=f"📧 New email: {subject[:60]}",
-                    message=f"From: {sender_email} | {sentiment.label.capitalize()} | {classification.category.capitalize()}",
+                new_notif = _add_notification_safe(
+                    write_db,
+                    email_obj2.id,
+                    "new_email",
+                    f"📧 New email: {subject[:60]}",
+                    f"From: {sender_email} | {sentiment.label.capitalize()} | {classification.category.capitalize()}",
                 )
-                write_db.add(new_notif)
-                write_db.commit()
-                write_db.refresh(new_notif)
-                await notification_manager.broadcast_notification({
-                    "id": new_notif.id,
-                    "email_id": new_notif.email_id,
-                    "type": new_notif.type,
-                    "title": new_notif.title,
-                    "message": new_notif.message or "",
-                    "is_read": new_notif.is_read,
-                    "created_at": new_notif.created_at.isoformat(),
-                })
+                if new_notif:
+                    await notification_manager.broadcast_notification({
+                        "id": new_notif.id,
+                        "email_id": new_notif.email_id,
+                        "type": new_notif.type,
+                        "title": new_notif.title,
+                        "message": new_notif.message or "",
+                        "is_read": new_notif.is_read,
+                        "created_at": new_notif.created_at.isoformat(),
+                    })
 
             # 4b. Extra alert notification for urgent/negative
             should_alert = (
@@ -140,24 +187,23 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
             )
             if should_alert:
                 alert_type = "urgent" if priority.priority == "critical" else "negative_sentiment"
-                alert = Notification(
-                    email_id=email_id,
-                    type=alert_type,
-                    title=f"⚠️ {priority.priority.upper()}: {subject[:60]}",
-                    message=f"From: {sender_email} | Sentiment: {sentiment.label} | Category: {classification.category}",
+                alert = _add_notification_safe(
+                    write_db,
+                    email_obj2.id,
+                    alert_type,
+                    f"⚠️ {priority.priority.upper()}: {subject[:60]}",
+                    f"From: {sender_email} | Sentiment: {sentiment.label} | Category: {classification.category}",
                 )
-                write_db.add(alert)
-                write_db.commit()
-                write_db.refresh(alert)
-                await notification_manager.broadcast_notification({
-                    "id": alert.id,
-                    "email_id": alert.email_id,
-                    "type": alert.type,
-                    "title": alert.title,
-                    "message": alert.message or "",
-                    "is_read": alert.is_read,
-                    "created_at": alert.created_at.isoformat(),
-                })
+                if alert:
+                    await notification_manager.broadcast_notification({
+                        "id": alert.id,
+                        "email_id": alert.email_id,
+                        "type": alert.type,
+                        "title": alert.title,
+                        "message": alert.message or "",
+                        "is_read": alert.is_read,
+                        "created_at": alert.created_at.isoformat(),
+                    })
 
             logger.info(f"Analysis complete for email {email_id} ({elapsed}ms)")
 

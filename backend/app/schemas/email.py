@@ -1,5 +1,6 @@
 from __future__ import annotations
 from datetime import datetime
+from uuid import UUID
 from typing import Any, List, Optional
 from pydantic import BaseModel, EmailStr, Field
 
@@ -147,8 +148,8 @@ class IntegrationOut(BaseModel):
 
 # ── Notification schemas ──────────────────────────────────────
 class NotificationOut(BaseModel):
-    id: int
-    email_id: Optional[int] = None
+    id: int | str | UUID
+    email_id: Optional[int | str | UUID] = None
     type: str
     title: str
     message: Optional[str] = None

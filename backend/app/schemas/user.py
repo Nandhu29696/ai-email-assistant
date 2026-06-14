@@ -1,5 +1,6 @@
 from pydantic import BaseModel, EmailStr
 from typing import Optional
+from datetime import datetime
 
 
 class UserLogin(BaseModel):
@@ -9,6 +10,7 @@ class UserLogin(BaseModel):
 
 class TokenResponse(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None   # included on login; omitted on API calls
     token_type: str = "bearer"
     role: str
     username: str
@@ -23,6 +25,8 @@ class UserOut(BaseModel):
     full_name: Optional[str]
     role: str
     is_active: bool
+    last_login_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True

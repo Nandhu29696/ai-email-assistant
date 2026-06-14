@@ -26,7 +26,7 @@ def list_notifications(
 
 @router.patch("/notifications/{notification_id}/read")
 def mark_notification_read(
-    notification_id: int,
+    notification_id: str,
     db: Session = Depends(get_db),
 ):
     notif = db.query(Notification).filter(Notification.id == notification_id).first()

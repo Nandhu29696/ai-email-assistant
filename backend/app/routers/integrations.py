@@ -43,8 +43,8 @@ def gmail_auth_url():
         },
         scopes=[
             "openid",
-            "https://www.googleapis.com/auth/gmail.readonly",
             "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/gmail.modify",
             "https://www.googleapis.com/auth/gmail.send",
         ],
     )
@@ -90,8 +90,8 @@ def gmail_callback(
             },
             scopes=[
                 "openid",
-                "https://www.googleapis.com/auth/gmail.readonly",
                 "https://www.googleapis.com/auth/userinfo.email",
+                "https://www.googleapis.com/auth/gmail.modify",
                 "https://www.googleapis.com/auth/gmail.send",
             ],
         )
