@@ -5,9 +5,11 @@ from loguru import logger
 import asyncio
 
 from app.config import settings
-from app.database import engine, Base, SessionLocal
+from app.database import SessionLocal
+from app.models.user import User
+from jose import JWTError, jwt
 from app.routers import emails, analysis, dashboard, integrations
-from app.routers import lookups, replies, domains
+from app.routers import lookups, replies, domains, document_intake
 from app.routers.auth import router as auth_router
 from app.routers.admin import router as admin_router
 from app.routers.logs import router as logs_router
@@ -15,10 +17,6 @@ from app.routers.reply_tracker import router as reply_tracker_router
 from app.services.notification_service import notification_manager
 from app.services.gmail_sync import start_email_poller
 from app.middleware.logging import RequestLoggingMiddleware
-
-# ── Create tables ────────────────────────────────────────────
-Base.metadata.create_all(bind=engine)
-
 
 # ── Seed lookup tables ────────────────────────────────────────
 def _seed_lookups():
@@ -93,29 +91,34 @@ def _seed_lookups():
 
 # ── Application Lifespan ──────────────────────────────────────
 poller_task = None
+retention_task = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global poller_task
+    global poller_task, retention_task
 
     logger.info("🚀 Starting application")
 
     _seed_lookups()
 
-    poller_task = asyncio.create_task(start_email_poller())
+    if settings.RUN_BACKGROUND_WORKERS:
+        poller_task = asyncio.create_task(start_email_poller())
+
+        from app.services.document_intake.retention_service import start_retention_archiver
+        retention_task = asyncio.create_task(start_retention_archiver())
 
     yield
 
     logger.info("🛑 Shutting down")
 
-    if poller_task:
-        poller_task.cancel()
-
-        try:
-            await poller_task
-        except asyncio.CancelledError:
-            pass
+    for task in (poller_task, retention_task):
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 # ── FastAPI App ───────────────────────────────────────────────
 app = FastAPI(
@@ -154,12 +157,35 @@ app.include_router(lookups.router, prefix="/api/lookups", tags=["Lookups"])
 app.include_router(replies.router, prefix="/api/emails", tags=["Replies"])
 app.include_router(domains.router, prefix="/api/domains", tags=["Domains"])
 app.include_router(reply_tracker_router, prefix="/api/reply-tracker", tags=["ReplyTracker"])
+app.include_router(document_intake.router, prefix="/api/document-intake", tags=["DocumentIntake"])
 
 
 # ── WebSocket – Real-time notifications ──────────────────────
 @app.websocket("/ws/notifications")
 async def websocket_notifications(websocket: WebSocket):
-    await notification_manager.connect(websocket)
+    token = websocket.query_params.get("access_token")
+    if not token:
+        await websocket.close(code=1008, reason="Authentication required")
+        return
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("type") != "access":
+            raise ValueError("Invalid token type")
+        user_id = int(payload["sub"])
+    except (JWTError, ValueError, TypeError, KeyError):
+        await websocket.close(code=1008, reason="Invalid authentication token")
+        return
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    finally:
+        db.close()
+    if not user:
+        await websocket.close(code=1008, reason="Invalid authentication token")
+        return
+
+    await notification_manager.connect(websocket, user.id, user.role)
 
     try:
         while True:

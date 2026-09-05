@@ -140,6 +140,24 @@ class IntegrationOut(BaseModel):
     provider: str
     email_address: str
     is_active: bool
+    owner_user_id: Optional[int] = None
+    batch_prefix: Optional[str] = None
+    mailbox_type: Optional[str] = None
+    processing_mode: Optional[str] = None
+    allowed_extensions: Optional[str] = None
+    max_file_size_mb: Optional[int] = None
+    success_auto_reply_enabled: bool = False
+    failure_auto_reply_enabled: bool = False
+    success_folder_label: Optional[str] = None
+    failed_folder_label: Optional[str] = None
+    storage_provider: Optional[str] = None
+    callback_webhook_url: Optional[str] = None
+    callback_enabled: bool = False
+    retention_days: Optional[int] = None
+    last_sync_at: Optional[datetime] = None
+    last_email_processed_at: Optional[datetime] = None
+    health_status: str = "unknown"
+    health_message: Optional[str] = None
     created_at: datetime
 
     class Config:

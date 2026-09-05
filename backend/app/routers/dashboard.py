@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, case
 
 from app.database import get_db
-from app.models.email import Email, EmailAnalysis
+from app.models.email import Email, EmailAnalysis, EmailIntegration
+from app.routers.auth import get_current_user
+from app.models.user import User
 from app.schemas.dashboard import (
     DashboardStats, TrendsResponse, TrendPoint,
     SentimentBreakdown, PriorityBreakdown, CategoryBreakdown,
@@ -18,16 +20,26 @@ router = APIRouter()
 
 
 @router.get("/stats", response_model=DashboardStats)
-def get_stats(db: Session = Depends(get_db)):
+def get_stats(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Return aggregate dashboard statistics."""
-    total       = db.query(func.count(Email.id)).scalar() or 0
-    unread      = db.query(func.count(Email.id)).filter(Email.is_read == False).scalar() or 0
-    processed   = db.query(func.count(Email.id)).filter(Email.processed_at.isnot(None)).scalar() or 0
+    owner_id = None if current_user.role == "admin" else current_user.id
+
+    def scoped_email_query():
+        query = db.query(Email).join(EmailIntegration, Email.integration_id == EmailIntegration.id)
+        return query.filter(EmailIntegration.owner_user_id == owner_id) if owner_id is not None else query
+
+    total_query = scoped_email_query()
+    total       = total_query.with_entities(func.count(Email.id)).scalar() or 0
+    unread      = total_query.filter(Email.is_read == False).with_entities(func.count(Email.id)).scalar() or 0
+    processed   = total_query.filter(Email.processed_at.isnot(None)).with_entities(func.count(Email.id)).scalar() or 0
 
     # Sentiment breakdown
     sentiment_rows = (
         db.query(EmailAnalysis.sentiment, func.count(EmailAnalysis.id))
+        .join(Email, Email.id == EmailAnalysis.email_id)
+        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
         .filter(EmailAnalysis.sentiment.isnot(None))
+        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
         .group_by(EmailAnalysis.sentiment)
         .all()
     )
@@ -36,7 +48,10 @@ def get_stats(db: Session = Depends(get_db)):
     # Priority breakdown
     priority_rows = (
         db.query(EmailAnalysis.priority, func.count(EmailAnalysis.id))
+        .join(Email, Email.id == EmailAnalysis.email_id)
+        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
         .filter(EmailAnalysis.priority.isnot(None))
+        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
         .group_by(EmailAnalysis.priority)
         .all()
     )
@@ -45,7 +60,10 @@ def get_stats(db: Session = Depends(get_db)):
     # Category breakdown
     category_rows = (
         db.query(EmailAnalysis.category, func.count(EmailAnalysis.id))
+        .join(Email, Email.id == EmailAnalysis.email_id)
+        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
         .filter(EmailAnalysis.category.isnot(None))
+        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
         .group_by(EmailAnalysis.category)
         .all()
     )
@@ -54,7 +72,10 @@ def get_stats(db: Session = Depends(get_db)):
     # Average sentiment score
     avg_score = (
         db.query(func.avg(EmailAnalysis.sentiment_score))
+        .join(Email, Email.id == EmailAnalysis.email_id)
+        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
         .filter(EmailAnalysis.sentiment_score.isnot(None))
+        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
         .scalar()
     ) or 0.0
 
@@ -93,6 +114,7 @@ def get_stats(db: Session = Depends(get_db)):
 def get_trends(
     days: int = Query(30, ge=7, le=90),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Return daily sentiment trend data for the last N days."""
     since = datetime.utcnow() - timedelta(days=days)
@@ -104,7 +126,9 @@ def get_trends(
             func.count(Email.id).label("count"),
         )
         .join(EmailAnalysis, Email.id == EmailAnalysis.email_id)
+        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
         .filter(Email.received_at >= since)
+        .filter(EmailIntegration.owner_user_id == current_user.id if current_user.role != "admin" else True)
         .group_by(func.date(Email.received_at), EmailAnalysis.sentiment)
         .order_by(func.date(Email.received_at))
         .all()

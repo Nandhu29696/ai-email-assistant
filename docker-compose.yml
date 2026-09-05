@@ -12,7 +12,6 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U emailuser -d ai_email_db"]
       interval: 10s
@@ -40,6 +39,7 @@ services:
     environment:
       DATABASE_URL: postgresql://emailuser:emailpass@postgres:5432/ai_email_db
       REDIS_URL: redis://redis:6379
+      RUN_BACKGROUND_WORKERS: "false"
     env_file:
       - ./backend/.env
     depends_on:
@@ -49,7 +49,26 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ai_email_worker
+    environment:
+      DATABASE_URL: postgresql://emailuser:emailpass@postgres:5432/ai_email_db
+      REDIS_URL: redis://redis:6379
+    env_file:
+      - ./backend/.env
+    depends_on:
+      backend:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: sh -c "alembic upgrade head && exec python -m app.worker"
 
   frontend:
     build:

@@ -11,16 +11,32 @@ from sqlalchemy.orm import Session
 from loguru import logger
 
 from app.database import get_db, SessionLocal
-from app.models.email import Email, EmailAnalysis, Notification
+from app.models.email import Email, EmailAnalysis, Notification, EmailReply
 from app.schemas.email import EmailCreate, EmailOut, EmailListOut, EmailUpdateRequest
 from app.services import (
     preprocess_email, analyze_sentiment, detect_emotions, classify_email,
     assign_priority, generate_summary, generate_reply, route_email,
     notification_manager,
 )
+from app.services.ai_client import get_model, ai_available
+from app.services.response_validator import validate_auto_reply
+from app.services.gmail_send import send_reply_via_gmail
+from app.routers.reply_tracker import record_reply_sent
+from app.models.email import Email, EmailAnalysis, Notification, EmailReply, EmailIntegration
 from app.config import settings
+from app.routers.auth import get_current_user
+from app.models.user import User
 
 router = APIRouter()
+
+
+def _scoped_email_query(db: Session, current_user: User):
+    query = db.query(Email)
+    if current_user.role != "admin":
+        query = query.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
+    return query
 
 
 def _add_notification_safe(
@@ -82,15 +98,31 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
     # ── Phase 1: load email fields then release the connection ────────────────
     _own_db = db is None
     _db = db if db is not None else SessionLocal()
+    thread_context: list[str] = []
     try:
         email_obj = _db.query(Email).filter(Email.id == email_id).first()
         if not email_obj:
             return
         # Snapshot the fields we need; close session before AI calls
-        subject    = email_obj.subject
-        body_plain = email_obj.body_plain
-        body_html  = email_obj.body_html
+        subject      = email_obj.subject
+        body_plain   = email_obj.body_plain
+        body_html    = email_obj.body_html
         sender_email = email_obj.sender_email
+        thread_id    = email_obj.thread_id
+
+        # Fetch prior messages in the same thread if available
+        if thread_id:
+            prior_emails = (
+                _db.query(Email.body_clean, Email.body_plain, Email.sender_email)
+                .filter(Email.thread_id == thread_id, Email.id != email_id)
+                .order_by(Email.received_at.asc())
+                .limit(3)
+                .all()
+            )
+            for pe in prior_emails:
+                text_content = pe.body_clean or pe.body_plain or ""
+                if text_content:
+                    thread_context.append(f"From {pe.sender_email}: {text_content[:400]}")
     finally:
         if _own_db:
             _db.close()
@@ -108,10 +140,11 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
             emotions.primary_emotion,
             classification.category,
         )
-        summary = await generate_summary(subject, clean)
+        summary = await generate_summary(subject, clean, thread_context=thread_context)
         reply   = await generate_reply(
             subject, clean,
             classification.category, sentiment.label,
+            thread_context=thread_context,
         )
         routing = route_email(
             classification.category, sentiment.label, priority.priority
@@ -145,7 +178,7 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
             analysis.suggested_reply     = reply
             analysis.routed_to           = routing.team
             analysis.routing_reason      = routing.reason
-            analysis.model_version       = settings.OPENAI_MODEL
+            analysis.model_version       = get_model() if ai_available() else "vader-rules-engine"
             analysis.processing_time_ms  = elapsed
 
             write_db.commit()
@@ -170,8 +203,10 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
                     f"From: {sender_email} | {sentiment.label.capitalize()} | {classification.category.capitalize()}",
                 )
                 if new_notif:
+                    owner_user_id = email_obj2.integration.owner_user_id if email_obj2.integration else None
                     await notification_manager.broadcast_notification({
                         "id": new_notif.id,
+                        "user_id": owner_user_id,
                         "email_id": new_notif.email_id,
                         "type": new_notif.type,
                         "title": new_notif.title,
@@ -195,8 +230,10 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
                     f"From: {sender_email} | Sentiment: {sentiment.label} | Category: {classification.category}",
                 )
                 if alert:
+                    owner_user_id = email_obj2.integration.owner_user_id if email_obj2.integration else None
                     await notification_manager.broadcast_notification({
                         "id": alert.id,
+                        "user_id": owner_user_id,
                         "email_id": alert.email_id,
                         "type": alert.type,
                         "title": alert.title,
@@ -204,6 +241,60 @@ async def _run_analysis_pipeline(email_id: int, db: Session | None = None):
                         "is_read": alert.is_read,
                         "created_at": alert.created_at.isoformat(),
                     })
+
+            # ── Phase 5: Automated AI Validation & Instant Auto-Response ─────
+            if settings.AUTO_REPLY_ENABLED and reply and email_obj2.integration_id:
+                val_result = await validate_auto_reply(
+                    subject=subject,
+                    email_body=clean,
+                    draft_reply=reply,
+                    category=classification.category,
+                    sentiment_label=sentiment.label,
+                    priority=priority.priority,
+                )
+
+                if val_result.is_valid:
+                    auto_reply = EmailReply(
+                        email_id=email_obj2.id,
+                        subject=f"Re: {subject}",
+                        body=reply,
+                        is_draft=False,
+                        sent_at=datetime.now(timezone.utc),
+                    )
+                    write_db.add(auto_reply)
+                    write_db.commit()
+                    write_db.refresh(auto_reply)
+
+                    sent_ok, err = send_reply_via_gmail(email_obj2, auto_reply)
+                    if sent_ok:
+                        record_reply_sent(write_db, email_id=email_obj2.id, reply_id=auto_reply.id)
+                        logger.info(f"🤖 [Auto-Reply] AI auto-replied to email {email_id} (Score: {val_result.confidence_score})")
+                        auto_notif = _add_notification_safe(
+                            write_db,
+                            email_obj2.id,
+                            "auto_replied",
+                            f"🤖 AI Auto-Replied: {subject[:50]}",
+                            f"Sent to {sender_email} | AI Confidence: {int(val_result.confidence_score * 100)}%",
+                        )
+                        if auto_notif:
+                            owner_user_id = email_obj2.integration.owner_user_id if email_obj2.integration else None
+                            await notification_manager.broadcast_notification({
+                                "id": auto_notif.id,
+                                "user_id": owner_user_id,
+                                "email_id": auto_notif.email_id,
+                                "type": auto_notif.type,
+                                "title": auto_notif.title,
+                                "message": auto_notif.message or "",
+                                "is_read": auto_notif.is_read,
+                                "created_at": auto_notif.created_at.isoformat(),
+                            })
+                    else:
+                        logger.warning(f"[Auto-Reply] Send failed for email {email_id}: {err}")
+                        auto_reply.is_draft = True
+                        auto_reply.sent_at = None
+                        write_db.commit()
+                else:
+                    logger.info(f"[Auto-Reply] AI validation held email {email_id} for review: {val_result.reason}")
 
             logger.info(f"Analysis complete for email {email_id} ({elapsed}ms)")
 
@@ -228,8 +319,9 @@ def list_emails(
     is_read: Optional[bool] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Email)
+    query = _scoped_email_query(db, current_user)
 
     if is_read is not None:
         query = query.filter(Email.is_read == is_read)
@@ -258,8 +350,8 @@ def list_emails(
 
 
 @router.get("/{email_id}", response_model=EmailOut)
-def get_email(email_id: int, db: Session = Depends(get_db)):
-    email_obj = db.query(Email).filter(Email.id == email_id).first()
+def get_email(email_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    email_obj = _scoped_email_query(db, current_user).filter(Email.id == email_id).first()
     if not email_obj:
         raise HTTPException(status_code=404, detail="Email not found")
     return email_obj
@@ -270,9 +362,10 @@ async def analyze_email(
     email_id: int,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Trigger full AI analysis pipeline for an email."""
-    email_obj = db.query(Email).filter(Email.id == email_id).first()
+    email_obj = _scoped_email_query(db, current_user).filter(Email.id == email_id).first()
     if not email_obj:
         raise HTTPException(status_code=404, detail="Email not found")
 
@@ -287,8 +380,9 @@ def update_email(
     email_id: int,
     payload: EmailUpdateRequest,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    email_obj = db.query(Email).filter(Email.id == email_id).first()
+    email_obj = _scoped_email_query(db, current_user).filter(Email.id == email_id).first()
     if not email_obj:
         raise HTTPException(status_code=404, detail="Email not found")
 

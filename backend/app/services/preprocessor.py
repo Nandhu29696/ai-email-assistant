@@ -40,11 +40,20 @@ def strip_html(html: str) -> str:
 
 
 def remove_signature(text: str) -> str:
-    """Truncate text at the first signature delimiter found."""
+    """Truncate text at the first signature delimiter found in the lower section of the message."""
+    if not text:
+        return ""
     lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if _SIG_RE.match(line.strip()):
-            return "\n".join(lines[:i]).strip()
+    total_lines = len(lines)
+    # Don't strip signatures if email is very short or if pattern occurs in header/top lines
+    start_search_idx = max(2, int(total_lines * 0.35)) if total_lines > 4 else 2
+
+    for i in range(start_search_idx, total_lines):
+        line = lines[i].strip()
+        if _SIG_RE.match(line):
+            candidate = "\n".join(lines[:i]).strip()
+            if len(candidate) >= 15:
+                return candidate
     return text
 
 

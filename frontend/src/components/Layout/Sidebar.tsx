@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard, Inbox, Settings, Zap,
-  BarChart3, MessageSquareReply, ScrollText,
+  BarChart3, MessageSquareReply, ScrollText, FileText,
   ShieldCheck, ChevronLeft, ChevronRight,
 } from "lucide-react";
 import { useState } from "react";
@@ -17,6 +17,7 @@ const NAV_COMMON = [
   { href: "/analytics",     label: "Analytics",    icon: BarChart3 },
   { href: "/reply-tracker", label: "Reply Tracker", icon: MessageSquareReply },
   { href: "/integrations",  label: "Integrations", icon: Zap },
+  { href: "/document-intake", label: "Document Intake", icon: FileText },
   { href: "/settings",      label: "Settings",     icon: Settings },
 ];
 
@@ -36,7 +37,7 @@ export default function Sidebar() {
   return (
     <aside
       className={cn(
-        "flex-shrink-0 bg-slate-900 flex flex-col min-h-screen transition-all duration-200",
+        "sticky top-0 z-30 flex h-screen flex-shrink-0 flex-col overflow-hidden bg-slate-900 transition-all duration-200",
         collapsed ? "w-16" : "w-56"
       )}
     >
@@ -54,7 +55,7 @@ export default function Sidebar() {
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 px-2 py-4 space-y-0.5 overflow-y-auto">
+      <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-4">
         {/* Common nav */}
         {NAV_COMMON.map(({ href, label, icon: Icon }) => {
           const active = pathname.startsWith(href);

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
+import bcrypt
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel, EmailStr
@@ -29,11 +30,21 @@ REFRESH_TOKEN_DAYS  = 7
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        try:
+            return pwd_context.verify(plain, hashed)
+        except Exception:
+            return False
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    try:
+        salt = bcrypt.gensalt()
+        return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    except Exception:
+        return pwd_context.hash(password)
 
 
 def create_access_token(data: dict) -> str:
@@ -268,8 +279,8 @@ def register(
         raise HTTPException(status_code=409, detail="Username already taken")
     if db.query(User).filter(User.email == payload.email).first():
         raise HTTPException(status_code=409, detail="Email already registered")
-    if payload.role not in ("admin", "employee"):
-        raise HTTPException(status_code=422, detail="role must be 'admin' or 'employee'")
+    if payload.role not in ("admin", "client"):
+        raise HTTPException(status_code=422, detail="role must be 'admin' or 'client'")
 
     user = User(
         username=payload.username, email=payload.email,

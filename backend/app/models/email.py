@@ -50,8 +50,33 @@ class EmailIntegration(Base):
     is_active     = Column(Boolean, default=True)
     created_at    = Column(DateTime(timezone=True), server_default=func.now())
     updated_at    = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    last_sync_at  = Column(DateTime(timezone=True))
+    last_email_processed_at = Column(DateTime(timezone=True))
+    health_status = Column(String(20), default="unknown")  # healthy | degraded | error | unknown
+    health_message = Column(Text)
+
+    # ── Document Intake Pipeline settings ─────────────────────
+    batch_prefix              = Column(String(10))
+    mailbox_type               = Column(String(10), default="PROD")   # PROD | UAT | DEV
+    processing_mode            = Column(String(20), default="conversation")  # conversation | document_intake | both
+    allowed_extensions         = Column(String(100), default="pdf,doc,docx,tiff,tif")
+    max_file_size_mb           = Column(Integer, default=25)
+    auto_reply_no_attachment   = Column(Boolean, default=True)
+    auto_reply_invalid_domain  = Column(Boolean, default=True)
+    success_auto_reply_enabled = Column(Boolean, default=False)
+    failure_auto_reply_enabled = Column(Boolean, default=False)
+    success_folder_label       = Column(String(100), default="Processed/Success")
+    failed_folder_label        = Column(String(100), default="Processed/Failed")
+    storage_provider           = Column(String(20), default="local")   # local | azure_blob
+    callback_webhook_url       = Column(Text)
+    callback_auth_header       = Column(Text)
+    callback_enabled           = Column(Boolean, default=False)
+    retention_days             = Column(Integer, default=90)   # open question #5 — monthly archive cadence, per-client configurable
+    owner_user_id              = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
 
     emails = relationship("Email", back_populates="integration")
+    owner_user = relationship("User", foreign_keys=[owner_user_id])
+
 
 class Email(Base):
     __tablename__ = "emails"

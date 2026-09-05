@@ -15,7 +15,7 @@ export default function Header() {
   const { user, logout } = useAuthStore();
   const router = useRouter();
 
-  useNotifications();
+  const { markRead, markAllRead } = useNotifications();
 
   async function handleLogout() {
     if (user?.refresh_token) {
@@ -87,7 +87,11 @@ export default function Header() {
       </div>
 
       {panelOpen && (
-        <NotificationPanel onClose={() => setPanelOpen(false)} />
+        <NotificationPanel
+          onClose={() => setPanelOpen(false)}
+          markRead={markRead}
+          markAllRead={markAllRead}
+        />
       )}
     </header>
   );

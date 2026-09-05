@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useEmailStore } from "@/store/emailStore";
 import type { Email, EmailListOut, EmailUpdateRequest } from "@/types";
+import { showError, showSuccess } from "@/lib/notifications";
 
 type EntityId = string | number;
 
@@ -38,7 +39,9 @@ export function useAnalyzeEmail() {
     onSuccess: (_data, id) => {
       qc.invalidateQueries({ queryKey: ["email", id] });
       qc.invalidateQueries({ queryKey: ["emails"] });
+      showSuccess("Email analysis completed.");
     },
+    onError: (error) => showError(error, "Email analysis failed."),
   });
 }
 
@@ -50,6 +53,8 @@ export function useUpdateEmail() {
     onSuccess: (_data, { id }) => {
       qc.invalidateQueries({ queryKey: ["email", id] });
       qc.invalidateQueries({ queryKey: ["emails"] });
+      showSuccess("Email updated.");
     },
+    onError: (error) => showError(error, "Could not update the email."),
   });
 }

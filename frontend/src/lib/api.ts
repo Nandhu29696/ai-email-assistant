@@ -1,6 +1,6 @@
 import axios, { AxiosInstance } from "axios";
 
-const BASE = process.env.NEXT_PUBLIC_API_URL || "http://192.168.1.173:8000";
+const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 const api: AxiosInstance = axios.create({
   baseURL: BASE,
@@ -64,8 +64,11 @@ api.interceptors.response.use(
       err.message = typeof detail === "string" ? detail : JSON.stringify(detail);
     }
 
+    // Ignore 401 on login or refresh endpoint to avoid refresh loops
+    const isAuthEndpoint = originalRequest?.url?.includes("/api/auth/login") || originalRequest?.url?.includes("/api/auth/refresh");
+
     // Attempt token refresh on 401 (once per request)
-    if (status === 401 && !originalRequest._retried && typeof window !== "undefined") {
+    if (status === 401 && !originalRequest._retried && !isAuthEndpoint && typeof window !== "undefined") {
       originalRequest._retried = true;
       const { refresh_token } = getStoredAuth();
 
@@ -97,9 +100,11 @@ api.interceptors.response.use(
         }
       }
 
-      // Refresh failed or no refresh token — force logout
+      // Refresh failed or no refresh token — force logout if not on login page
       localStorage.removeItem("mail-ai-auth");
-      window.location.href = "/login";
+      if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+        window.location.href = "/login";
+      }
     }
 
     return Promise.reject(err);

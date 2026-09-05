@@ -3,6 +3,8 @@ AI-powered reply generator – uses Ollama (or OpenAI as fallback).
 Generates professional, context-aware email replies.
 """
 from __future__ import annotations
+import re
+
 from app.services.ai_client import get_ai_client, get_model, ai_available
 
 
@@ -22,6 +24,7 @@ async def _openai_reply(
     body: str,
     category: str,
     sentiment: str,
+    thread_context: list[str] | None = None,
 ) -> str:
     client = get_ai_client()
 
@@ -31,6 +34,10 @@ async def _openai_reply(
         if sentiment == "negative" else ""
     )
 
+    thread_snippet = ""
+    if thread_context:
+        thread_snippet = "\n\nPrevious Conversation History in this Thread:\n" + "\n---\n".join(thread_context[-3:])
+
     prompt = (
         f"You are a professional customer service representative. "
         f"Write a helpful, {tone} reply to the following email. "
@@ -38,6 +45,7 @@ async def _openai_reply(
         "Keep it concise (3-5 sentences). Do not include a subject line.\n\n"
         f"Original Subject: {subject}\n\n"
         f"Original Email:\n{body[:1500]}"
+        f"{thread_snippet}"
     )
 
     response = await client.chat.completions.create(
@@ -95,20 +103,28 @@ _TEMPLATE_REPLIES: dict[str, str] = {
     ),
 }
 
+_PLACEHOLDER_RE = re.compile(
+    r"(\[insert|\{insert|\[your name|\[company|\[link\]|xxx|TODO)",
+    re.IGNORECASE,
+)
+
 
 async def generate_reply(
     subject: str,
     body: str,
     category: str,
     sentiment: str,
+    thread_context: list[str] | None = None,
 ) -> str:
     """
     Generate a professional reply suggestion.
-    Uses GPT if available; falls back to category templates.
+    Uses LLM (Ollama/OpenAI) if available; falls back to category templates.
     """
     if ai_available():
         try:
-            return await _openai_reply(subject, body, category, sentiment)
+            generated = await _openai_reply(subject, body, category, sentiment, thread_context=thread_context)
+            if generated and len(generated.strip()) >= 20 and not _PLACEHOLDER_RE.search(generated):
+                return generated
         except Exception:
             pass
 

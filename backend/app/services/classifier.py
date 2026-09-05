@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from app.config import settings
+from app.services.ai_client import get_ai_client, get_model, ai_available
 
 # ── Category keyword map ──────────────────────────────────────
 _CATEGORY_KEYWORDS: dict[str, list[str]] = {
@@ -50,6 +51,8 @@ _COMPILED: dict[str, list[re.Pattern]] = {
     for cat, patterns in _CATEGORY_KEYWORDS.items()
 }
 
+_NEGATION_RE = re.compile(r"\b(don't|do not|no|not|never|without)\b\s+\w+\s+\b(refund|complaint|problem|issue|error)\b", re.IGNORECASE)
+
 
 @dataclass
 class ClassificationResult:
@@ -59,9 +62,14 @@ class ClassificationResult:
 
 def _keyword_classify(text: str) -> ClassificationResult | None:
     scores: dict[str, int] = {}
+    has_negation = bool(_NEGATION_RE.search(text))
+
     for category, patterns in _COMPILED.items():
         score = sum(1 for p in patterns if p.search(text))
         if score:
+            # If negation pattern detected and matches complaint/refund/support, lower confidence
+            if has_negation and category in ("complaint", "refund", "support"):
+                score = max(1, score - 1)
             scores[category] = score
 
     if not scores:
@@ -70,13 +78,14 @@ def _keyword_classify(text: str) -> ClassificationResult | None:
     best = max(scores, key=lambda k: scores[k])
     total = sum(scores.values())
     confidence = round(scores[best] / total, 3) if total else 0.0
+    if has_negation:
+        confidence = max(0.2, confidence - 0.2)
     return ClassificationResult(category=best, confidence=confidence)
 
 
 async def _openai_classify(text: str) -> ClassificationResult:
     """Use local LLM (Ollama) or OpenAI as fallback for ambiguous emails."""
     try:
-        from app.services.ai_client import get_ai_client, get_model
         client = get_ai_client()
 
         prompt = (
@@ -94,7 +103,11 @@ async def _openai_classify(text: str) -> ClassificationResult:
         )
 
         import json
-        data = json.loads(response.choices[0].message.content)
+        content = response.choices[0].message.content.strip()
+        # Clean any markdown block formatting if model returns ```json ... ```
+        if content.startswith("```"):
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.MULTILINE).strip()
+        data = json.loads(content)
         return ClassificationResult(
             category=data.get("category", "general"),
             confidence=float(data.get("confidence", 0.5)),
@@ -106,17 +119,19 @@ async def _openai_classify(text: str) -> ClassificationResult:
 async def classify_email(text: str) -> ClassificationResult:
     """
     Classify email category.
-    Uses keyword matching; falls back to GPT for low-confidence cases.
+    Uses keyword matching; falls back to LLM for low-confidence cases.
     """
     if not text or not text.strip():
         return ClassificationResult(category="general", confidence=0.0)
 
     result = _keyword_classify(text)
 
-    # Use OpenAI if no keywords matched or confidence is low
-    if result is None or result.confidence < 0.4:
-        if settings.OPENAI_API_KEY:
+    # Use LLM (Ollama / OpenAI) if no keywords matched or confidence is low
+    if result is None or result.confidence < 0.45:
+        if ai_available():
             return await _openai_classify(text)
-        return ClassificationResult(category="general", confidence=0.3)
+        return result or ClassificationResult(category="general", confidence=0.3)
+
+    return result
 
     return result

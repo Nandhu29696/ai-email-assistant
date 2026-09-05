@@ -42,6 +42,21 @@ class UserSession(Base):
     user = relationship("User", back_populates="sessions")
 
 
+class OAuthState(Base):
+    """Single-use OAuth state records bound to the initiating user/provider."""
+    __tablename__ = "oauth_states"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    state_hash = Column(String(64), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider = Column(String(20), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    used_at = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User")
+
+
 class AuditLog(Base):
     """Immutable audit trail: who did what, when, from where."""
     __tablename__ = "audit_logs"

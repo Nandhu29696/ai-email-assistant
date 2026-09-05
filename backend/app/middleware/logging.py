@@ -3,6 +3,7 @@ Request logging middleware — writes every API call to api_request_logs.
 Skips health-check, docs, static, and WebSocket paths to reduce noise.
 """
 from __future__ import annotations
+import asyncio
 import time
 from typing import Callable
 
@@ -15,6 +16,21 @@ from app.config import settings
 
 # Paths to skip (not worth logging)
 _SKIP_PREFIXES = ("/docs", "/redoc", "/openapi", "/health", "/ws/", "/static")
+
+
+def _write_log_in_thread(**kwargs):
+    """Write log row to DB in a worker thread so main ASGI event loop is never blocked."""
+    try:
+        from app.database import SessionLocal
+        from app.models.user import ApiRequestLog
+        db = SessionLocal()
+        try:
+            db.add(ApiRequestLog(**kwargs))
+            db.commit()
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.debug(f"RequestLoggingMiddleware: failed to write log: {exc}")
 
 
 class RequestLoggingMiddleware(BaseHTTPMiddleware):
@@ -44,11 +60,12 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         except (JWTError, ValueError, TypeError):
             pass
 
-        # Write log in a background-safe way (no await — fire and forget via thread)
+        # Write log in background thread without blocking HTTP response
         ip = request.headers.get("X-Forwarded-For", "")
         ip = ip.split(",")[0].strip() if ip else (request.client.host if request.client else "unknown")
 
-        _write_log_sync(
+        asyncio.create_task(asyncio.to_thread(
+            _write_log_in_thread,
             user_id=user_id,
             method=request.method,
             path=path,
@@ -58,21 +75,6 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             ip_address=ip,
             user_agent=request.headers.get("User-Agent", "")[:512],
             error_detail=None,
-        )
+        ))
 
         return response
-
-
-def _write_log_sync(**kwargs):
-    """Write to DB synchronously but swallow all errors to avoid crashing requests."""
-    try:
-        from app.database import SessionLocal
-        from app.models.user import ApiRequestLog
-        db = SessionLocal()
-        try:
-            db.add(ApiRequestLog(**kwargs))
-            db.commit()
-        finally:
-            db.close()
-    except Exception as exc:
-        logger.warning(f"RequestLoggingMiddleware: failed to write log: {exc}")

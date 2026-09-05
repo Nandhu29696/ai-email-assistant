@@ -13,23 +13,30 @@ class NotificationManager:
 
     def __init__(self):
         self.active_connections: list[WebSocket] = []
+        self.connection_users: dict[WebSocket, tuple[int, str]] = {}
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, websocket: WebSocket, user_id: int, role: str):
         await websocket.accept()
         self.active_connections.append(websocket)
+        self.connection_users[websocket] = (user_id, role)
         logger.info(f"WS client connected. Total: {len(self.active_connections)}")
 
     def disconnect(self, websocket: WebSocket):
         self.active_connections = [
             ws for ws in self.active_connections if ws is not websocket
         ]
+        self.connection_users.pop(websocket, None)
         logger.info(f"WS client disconnected. Total: {len(self.active_connections)}")
 
     async def broadcast(self, notification: dict):
         """Send notification JSON to all connected clients."""
         payload = json.dumps(notification)
+        target_user_id = notification.get("user_id")
         dead: list[WebSocket] = []
         for ws in self.active_connections:
+            user_id, role = self.connection_users.get(ws, (None, ""))
+            if target_user_id is not None and user_id != target_user_id and role != "admin":
+                continue
             try:
                 await ws.send_text(payload)
             except Exception:

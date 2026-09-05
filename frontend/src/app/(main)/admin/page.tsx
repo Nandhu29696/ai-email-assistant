@@ -9,6 +9,7 @@ import {
 import api from "@/lib/api";
 import LoadingSpinner from "@/components/UI/LoadingSpinner";
 import type { UserOut, SystemStats } from "@/types";
+import { showError, showSuccess } from "@/lib/notifications";
 
 // ── Queries ────────────────────────────────────────────────────
 
@@ -47,12 +48,12 @@ function StatTile({ icon: Icon, label, value, color }: {
 // ── Register modal ─────────────────────────────────────────────
 
 function RegisterModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
-  const [form, setForm] = useState({ username: "", email: "", full_name: "", password: "", role: "employee" });
+  const [form, setForm] = useState({ username: "", email: "", full_name: "", password: "", role: "client" });
   const [err, setErr] = useState("");
   const mutation = useMutation({
     mutationFn: (data: typeof form) => api.post("/api/auth/register", data).then(r => r.data),
-    onSuccess: () => { onSuccess(); onClose(); },
-    onError: (e: unknown) => setErr((e as Error).message ?? "Registration failed"),
+    onSuccess: () => { onSuccess(); onClose(); showSuccess("User created."); },
+    onError: (e: unknown) => { setErr((e as Error).message ?? "Registration failed"); showError(e, "Registration failed."); },
   });
 
   return (
@@ -84,7 +85,7 @@ function RegisterModal({ onClose, onSuccess }: { onClose: () => void; onSuccess:
               onChange={e => setForm(f => ({ ...f, role: e.target.value }))}
               className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-400"
             >
-              <option value="employee">Employee</option>
+              <option value="client">Client</option>
               <option value="admin">Admin</option>
             </select>
           </div>
@@ -128,8 +129,8 @@ function EditModal({ user, onClose, onSuccess }: { user: UserOut; onClose: () =>
       if (!payload.new_password) delete payload.new_password;
       return api.patch(`/api/admin/users/${user.id}`, payload).then(r => r.data);
     },
-    onSuccess: () => { onSuccess(); onClose(); },
-    onError: (e: unknown) => setErr((e as Error).message ?? "Update failed"),
+    onSuccess: () => { onSuccess(); onClose(); showSuccess("User updated."); },
+    onError: (e: unknown) => { setErr((e as Error).message ?? "Update failed"); showError(e, "User update failed."); },
   });
 
   return (
@@ -146,9 +147,9 @@ function EditModal({ user, onClose, onSuccess }: { user: UserOut; onClose: () =>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Role</label>
-            <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value as "admin" | "employee" }))}
+            <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value as "admin" | "client" }))}
               className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-400">
-              <option value="employee">Employee</option>
+              <option value="client">Client</option>
               <option value="admin">Admin</option>
             </select>
           </div>
@@ -196,7 +197,8 @@ export default function AdminPage() {
 
   const deactivateMutation = useMutation({
     mutationFn: (id: number) => api.delete(`/api/admin/users/${id}`).then(r => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-users"] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-users"] }); showSuccess("User deactivated."); },
+    onError: (error) => showError(error, "Could not deactivate the user."),
   });
 
   function fmtDate(d: string | null) {
@@ -226,7 +228,7 @@ export default function AdminPage() {
       {stats && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <StatTile icon={Shield}     label="Admin Users"       value={stats.users.admins}             color="text-purple-600 bg-purple-50" />
-          <StatTile icon={Users}      label="Employee Users"    value={stats.users.employees}          color="text-indigo-600 bg-indigo-50" />
+          <StatTile icon={Users}      label="Client Users"      value={stats.users.employees}          color="text-indigo-600 bg-indigo-50" />
           <StatTile icon={RefreshCw}  label="Emails Processed" value={stats.emails.processed}         color="text-emerald-600 bg-emerald-50" />
           <StatTile icon={Server}     label="Reply Drafts"      value={stats.replies.drafts}          color="text-amber-600 bg-amber-50" />
         </div>
@@ -250,7 +252,7 @@ export default function AdminPage() {
             className="text-sm border border-slate-200 rounded-xl px-3 py-2 bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-400">
             <option value="">All Roles</option>
             <option value="admin">Admin</option>
-            <option value="employee">Employee</option>
+            <option value="client">Client</option>
           </select>
           <button
             onClick={() => setShowRegister(true)}

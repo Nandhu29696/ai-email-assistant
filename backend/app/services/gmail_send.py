@@ -12,6 +12,7 @@ from googleapiclient.errors import HttpError
 from app.config import settings
 from app.database import SessionLocal
 from app.models.email import Email, EmailReply, EmailIntegration
+from app.utils.crypto import decrypt_token, encrypt_token
 
 
 def send_reply_via_gmail(
@@ -49,8 +50,8 @@ def send_reply_via_gmail(
         if not integration.access_token:
             return False, "Missing access token"
 
-        access_token = integration.access_token
-        refresh_token = integration.refresh_token
+        access_token = decrypt_token(integration.access_token)
+        refresh_token = decrypt_token(integration.refresh_token)
         sender_email = integration.email_address
 
     finally:
@@ -86,7 +87,7 @@ def send_reply_via_gmail(
                 )
 
                 if row:
-                    row.access_token = creds.token
+                    row.access_token = encrypt_token(creds.token)
                     db.commit()
 
             finally:

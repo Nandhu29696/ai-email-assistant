@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Clock, CheckCircle2, AlertTriangle, XCircle, RefreshCw, ArrowUpRight } from "lucide-react";
 import Link from "next/link";
 import api from "@/lib/api";
+import { showError, showSuccess } from "@/lib/notifications";
 import LoadingSpinner from "@/components/UI/LoadingSpinner";
 import type { ReplyTrackerItem, ReplyTrackerSummary, TrackerStatus } from "@/types";
 
@@ -74,7 +75,8 @@ export default function ReplyTrackerPage() {
 
   const syncMutation = useMutation({
     mutationFn: () => api.post("/api/reply-tracker/sync").then(r => r.data),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["trackers"] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["trackers"] }); showSuccess("Reply status synchronized."); },
+    onError: (error) => showError(error, "Could not synchronize reply status."),
   });
 
   const totalPages = list ? Math.ceil(list.total / 25) : 1;

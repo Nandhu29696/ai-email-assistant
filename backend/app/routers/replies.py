@@ -11,16 +11,29 @@ from app.database import get_db
 from app.models.email import Email, EmailReply, EmailIntegration
 from app.services.gmail_send import send_reply_via_gmail
 from app.schemas.email import ReplyCreate, ReplyOut
+from app.routers.reply_tracker import record_reply_sent
+from app.routers.auth import get_current_user
+from app.models.user import User
 
 router = APIRouter()
 
 
-@router.get("/{email_id}/replies", response_model=list[ReplyOut])
-def list_replies(email_id: int, db: Session = Depends(get_db)):
-    """Return all drafts and sent replies for an email, newest first."""
-    email_obj = db.query(Email).filter(Email.id == email_id).first()
+def _get_owned_email(email_id: int, db: Session, current_user: User) -> Email:
+    query = db.query(Email).filter(Email.id == email_id)
+    if current_user.role != "admin":
+        query = query.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
+    email_obj = query.first()
     if not email_obj:
         raise HTTPException(status_code=404, detail="Email not found")
+    return email_obj
+
+
+@router.get("/{email_id}/replies", response_model=list[ReplyOut])
+def list_replies(email_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Return all drafts and sent replies for an email, newest first."""
+    _get_owned_email(email_id, db, current_user)
     return (
         db.query(EmailReply)
         .filter(EmailReply.email_id == email_id)
@@ -34,11 +47,10 @@ def create_reply(
     email_id: int,
     payload: ReplyCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Save a reply draft or mark it as sent immediately (payload.send=True)."""
-    email_obj = db.query(Email).filter(Email.id == email_id).first()
-    if not email_obj:
-        raise HTTPException(status_code=404, detail="Email not found")
+    email_obj = _get_owned_email(email_id, db, current_user)
 
     reply = EmailReply(
         email_id=email_id,
@@ -80,6 +92,11 @@ def create_reply(
         db.commit()
         db.refresh(reply)
 
+        try:
+            record_reply_sent(db, email_id=email_id, reply_id=reply.id)
+        except Exception:
+            pass
+
     return reply
 
 
@@ -89,8 +106,10 @@ def update_reply(
     reply_id: int,
     payload: ReplyCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Edit an existing draft reply."""
+    email_obj = _get_owned_email(email_id, db, current_user)
     reply = (
         db.query(EmailReply)
         .filter(EmailReply.id == reply_id, EmailReply.email_id == email_id)
@@ -107,10 +126,6 @@ def update_reply(
     reply.attachments_json = payload.attachments or reply.attachments_json
 
     if payload.send:
-        email_obj = db.query(Email).filter(Email.id == email_id).first()
-        if not email_obj:
-            raise HTTPException(status_code=404, detail="Email not found")
-
         sent_ok, err = send_reply_via_gmail(email_obj, reply)
         if not sent_ok:
             if "invalid_scope" in (err or ""):
@@ -122,6 +137,10 @@ def update_reply(
 
         reply.is_draft = False
         reply.sent_at = datetime.now(timezone.utc)
+        try:
+            record_reply_sent(db, email_id=email_id, reply_id=reply.id)
+        except Exception:
+            pass
 
     db.commit()
     db.refresh(reply)
@@ -133,6 +152,7 @@ def send_reply(
     email_id: int,
     reply_id: int,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """Mark a draft reply as sent."""
     reply = (
@@ -147,9 +167,7 @@ def send_reply(
 
     # First, fetch the email and attempt to send via provider. Only mark as sent
     # in the DB if the provider send succeeds.
-    email_obj = db.query(Email).filter(Email.id == email_id).first()
-    if not email_obj:
-        raise HTTPException(status_code=404, detail="Email not found")
+    email_obj = _get_owned_email(email_id, db, current_user)
 
     sent_ok, err = send_reply_via_gmail(email_obj, reply)
     if not sent_ok:
@@ -166,4 +184,10 @@ def send_reply(
     reply.sent_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(reply)
+
+    try:
+        record_reply_sent(db, email_id=email_id, reply_id=reply.id)
+    except Exception:
+        pass
+
     return reply

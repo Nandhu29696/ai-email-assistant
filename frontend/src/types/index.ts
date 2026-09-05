@@ -9,7 +9,7 @@ export type Emotion   =
   | "anger" | "frustration" | "urgency" | "concern"
   | "satisfaction" | "excitement" | "neutral";
 export type Provider  = "gmail" | "outlook" | "imap";
-export type UserRole  = "admin" | "employee";
+export type UserRole  = "admin" | "client";
 export type TrackerStatus = "pending" | "replied" | "escalated" | "ignored";
 
 export interface EmotionItem { emotion: Emotion; score: number; }
@@ -48,6 +48,17 @@ export interface EmailUpdateRequest { is_read?: boolean; is_archived?: boolean; 
 export interface Integration {
   id: number; provider: Provider;
   email_address: string; is_active: boolean;
+  owner_user_id?: number | null;
+  batch_prefix?: string | null; mailbox_type?: "PROD" | "UAT" | "DEV";
+  processing_mode?: "conversation" | "document_intake" | "both";
+  allowed_extensions?: string | null; max_file_size_mb?: number | null;
+  success_auto_reply_enabled?: boolean; failure_auto_reply_enabled?: boolean;
+  success_folder_label?: string | null; failed_folder_label?: string | null;
+  storage_provider?: "local" | "azure_blob";
+  callback_webhook_url?: string | null; callback_enabled?: boolean;
+  retention_days?: number | null;
+  last_sync_at?: string | null; last_email_processed_at?: string | null;
+  health_status?: "healthy" | "degraded" | "error" | "unknown"; health_message?: string | null;
   created_at: string;
 }
 

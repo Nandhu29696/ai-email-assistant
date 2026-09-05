@@ -7,14 +7,19 @@ import re
 from app.services.ai_client import get_ai_client, get_model, ai_available
 
 
-async def _openai_summarize(subject: str, body: str) -> str:
+async def _openai_summarize(subject: str, body: str, thread_context: list[str] | None = None) -> str:
     client = get_ai_client()
+
+    thread_snippet = ""
+    if thread_context:
+        thread_snippet = "\n\nPrevious Thread Context:\n" + "\n---\n".join(thread_context[-3:])
 
     prompt = (
         "Summarize the following email in 2-3 concise sentences. "
         "Focus on the main point, the sender's request or concern, and any expected action.\n\n"
         f"Subject: {subject}\n\n"
         f"Body:\n{body[:2000]}"
+        f"{thread_snippet}"
     )
 
     response = await client.chat.completions.create(
@@ -33,17 +38,17 @@ def _extractive_summarize(body: str, max_sentences: int = 3) -> str:
     return " ".join(meaningful[:max_sentences]) or body[:300]
 
 
-async def generate_summary(subject: str, body: str) -> str:
+async def generate_summary(subject: str, body: str, thread_context: list[str] | None = None) -> str:
     """
     Generate a concise summary of the email.
-    Uses GPT if API key is available; otherwise extractive fallback.
+    Uses LLM if available; otherwise extractive fallback.
     """
     if not body or not body.strip():
         return subject or "(empty email)"
 
     if ai_available():
         try:
-            return await _openai_summarize(subject, body)
+            return await _openai_summarize(subject, body, thread_context=thread_context)
         except Exception:
             pass  # fall through to extractive
 

@@ -5,17 +5,19 @@ from typing import List
 from app.database import get_db
 from app.models.email import AllowedDomain
 from app.schemas.email import AllowedDomainCreate, AllowedDomainUpdate, AllowedDomainOut
+from app.models.user import User
+from app.routers.auth import require_admin
 
 router = APIRouter(tags=["domains"])
 
 
 @router.get("/", response_model=List[AllowedDomainOut])
-def list_domains(db: Session = Depends(get_db)):
+def list_domains(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     return db.query(AllowedDomain).order_by(AllowedDomain.domain).all()
 
 
 @router.post("/", response_model=AllowedDomainOut, status_code=status.HTTP_201_CREATED)
-def create_domain(payload: AllowedDomainCreate, db: Session = Depends(get_db)):
+def create_domain(payload: AllowedDomainCreate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     domain_lower = payload.domain.strip().lower().lstrip("@")
     existing = db.query(AllowedDomain).filter(AllowedDomain.domain == domain_lower).first()
     if existing:
@@ -28,7 +30,7 @@ def create_domain(payload: AllowedDomainCreate, db: Session = Depends(get_db)):
 
 
 @router.patch("/{domain_id}", response_model=AllowedDomainOut)
-def update_domain(domain_id: int, payload: AllowedDomainUpdate, db: Session = Depends(get_db)):
+def update_domain(domain_id: int, payload: AllowedDomainUpdate, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     obj = db.query(AllowedDomain).filter(AllowedDomain.id == domain_id).first()
     if not obj:
         raise HTTPException(status_code=404, detail="Domain not found")
@@ -42,7 +44,7 @@ def update_domain(domain_id: int, payload: AllowedDomainUpdate, db: Session = De
 
 
 @router.delete("/{domain_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_domain(domain_id: int, db: Session = Depends(get_db)):
+def delete_domain(domain_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
     obj = db.query(AllowedDomain).filter(AllowedDomain.id == domain_id).first()
     if not obj:
         raise HTTPException(status_code=404, detail="Domain not found")

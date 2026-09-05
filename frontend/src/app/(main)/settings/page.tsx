@@ -10,6 +10,7 @@ import api from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 import { useRouter } from "next/navigation";
 import type { AllowedDomain } from "@/types";
+import { showError, showSuccess } from "@/lib/notifications";
 
 // ── Password change section ───────────────────────────────────
 
@@ -24,10 +25,12 @@ function PasswordSection() {
       api.post("/api/auth/change-password", data).then(r => r.data),
     onSuccess: () => {
       setMsg({ text: "Password changed. Please log in again.", type: "ok" });
+      showSuccess("Password changed. Please log in again.");
       setTimeout(() => { logout(); router.push("/login"); }, 1500);
     },
     onError: (e: unknown) => {
       setMsg({ text: (e as Error).message ?? "Failed", type: "err" });
+      showError(e, "Could not change the password.");
     },
   });
 
@@ -91,7 +94,8 @@ function SessionsSection() {
 
   const revoke = useMutation({
     mutationFn: (id: number) => api.delete(`/api/auth/sessions/${id}`).then(r => r.data),
-    onSuccess: () => refetch(),
+    onSuccess: () => { refetch(); showSuccess("Session revoked."); },
+    onError: (error) => showError(error, "Could not revoke the session."),
   });
 
   function fmtDate(s: string) {
@@ -156,18 +160,20 @@ export default function SettingsPage() {
 
   const create = useMutation({
     mutationFn: (payload: { domain: string; notes?: string }) => api.post("/api/domains/", payload),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); setNewDomain(""); setNewNotes(""); flash("Domain added", "success"); },
-    onError: (e: unknown) => flash((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed", "error"),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); setNewDomain(""); setNewNotes(""); flash("Domain added", "success"); showSuccess("Domain added."); },
+    onError: (e: unknown) => { const message = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed"; flash(message, "error"); showError(e, message); },
   });
 
   const toggle = useMutation({
     mutationFn: ({ id, is_active }: { id: number; is_active: boolean }) => api.patch(`/api/domains/${id}`, { is_active }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["domains"] }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); showSuccess("Domain status updated."); },
+    onError: (error) => showError(error, "Could not update the domain status."),
   });
 
   const remove = useMutation({
     mutationFn: (id: number) => api.delete(`/api/domains/${id}`),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); flash("Domain removed", "success"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); flash("Domain removed", "success"); showSuccess("Domain removed."); },
+    onError: (error) => showError(error, "Could not remove the domain."),
   });
 
   function handleAdd(e: React.FormEvent) {

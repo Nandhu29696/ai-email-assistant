@@ -3,16 +3,17 @@
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useEmailStore } from "@/store/emailStore";
-import { useNotifications } from "@/hooks/useNotifications";
 import { timeAgo } from "@/lib/utils";
+import type { UseMutationResult } from "@tanstack/react-query";
 
 interface Props {
   onClose: () => void;
+  markRead: UseMutationResult<unknown, Error, string | number>;
+  markAllRead: UseMutationResult<unknown, Error, void>;
 }
 
-export default function NotificationPanel({ onClose }: Props) {
+export default function NotificationPanel({ onClose, markRead, markAllRead }: Props) {
   const notifications = useEmailStore((s) => s.notifications);
-  const { markRead, markAllRead } = useNotifications();
   const ref = useRef<HTMLDivElement>(null);
 
   // Close on outside click

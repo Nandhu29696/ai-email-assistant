@@ -85,8 +85,8 @@ def update_user(
         user.email = payload.email
         changes["email"] = payload.email
     if payload.role is not None:
-        if payload.role not in ("admin", "employee"):
-            raise HTTPException(status_code=422, detail="Invalid role")
+        if payload.role not in ("admin", "client"):
+            raise HTTPException(status_code=422, detail="Role must be admin or client")
         user.role = payload.role
         changes["role"] = payload.role
     if payload.is_active is not None:

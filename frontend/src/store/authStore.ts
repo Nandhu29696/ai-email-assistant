@@ -5,7 +5,7 @@ export interface AuthUser {
   user_id:      number;
   username:     string;
   full_name:    string | null;
-  role:         "admin" | "employee";
+  role:         "admin" | "client";
   access_token: string;
   refresh_token?: string;
 }

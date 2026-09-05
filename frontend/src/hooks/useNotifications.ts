@@ -1,18 +1,18 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
 import { useEmailStore } from "@/store/emailStore";
 import type { Notification } from "@/types";
-
-// Module-level guard: only one WebSocket connection app-wide
-let _wsActive = false;
+import { showError, showSuccess } from "@/lib/notifications";
 
 export function useNotifications() {
   const qc = useQueryClient();
   const { setNotifications, addNotification, markNotificationRead } =
     useEmailStore();
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Initial fetch
   const query = useQuery<Notification[]>({
@@ -32,40 +32,69 @@ export function useNotifications() {
     }
   }, [query.data, setNotifications]);
 
-  // WebSocket for live updates (singleton — guard prevents duplicates)
+  // WebSocket for live updates with auto-reconnection
   useEffect(() => {
-    if (_wsActive) return;
-    _wsActive = true;
+    let isMounted = true;
 
-    const wsUrl =
-      process.env.NEXT_PUBLIC_WS_URL?.replace(/^http/, "ws") ||
-      "ws://localhost:8000";
-    const ws = new WebSocket(`${wsUrl}/ws/notifications`);
-
-    ws.onmessage = (evt) => {
-      try {
-        const data = JSON.parse(evt.data);
-        // Ignore keepalive pings
-        if (data.type === "ping") return;
-        // Only add if it looks like a real Notification (has id + title)
-        if (data.id && data.title) {
-          addNotification(data as Notification);
-        }
-        qc.invalidateQueries({ queryKey: ["notifications"] });
-        qc.invalidateQueries({ queryKey: ["emails"] });
-      } catch {
-        // ignore malformed messages
+    function connectWs() {
+      if (!isMounted) return;
+      if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+        return;
       }
-    };
 
-    ws.onerror = () => ws.close();
-    ws.onclose = () => {
-      _wsActive = false;
-    };
+      const wsUrl =
+        process.env.NEXT_PUBLIC_WS_URL?.replace(/^http/, "ws") ||
+        "ws://localhost:8000";
+      let accessToken = "";
+      try {
+        const raw = localStorage.getItem("mail-ai-auth");
+        accessToken = JSON.parse(raw ?? "{}").state?.user?.access_token ?? "";
+      } catch {
+        accessToken = "";
+      }
+      if (!accessToken) return;
+      const ws = new WebSocket(
+        `${wsUrl}/ws/notifications?access_token=${encodeURIComponent(accessToken)}`
+      );
+      wsRef.current = ws;
+
+      ws.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(evt.data);
+          if (data.type === "ping") return;
+          if (data.id && data.title) {
+            addNotification(data as Notification);
+          }
+          qc.invalidateQueries({ queryKey: ["notifications"] });
+          qc.invalidateQueries({ queryKey: ["emails"] });
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+
+      ws.onclose = () => {
+        wsRef.current = null;
+        if (isMounted) {
+          reconnectTimeoutRef.current = setTimeout(connectWs, 3000);
+        }
+      };
+    }
+
+    connectWs();
 
     return () => {
-      ws.close();
-      _wsActive = false;
+      isMounted = false;
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
     };
   }, [addNotification, qc]);
 
@@ -73,13 +102,16 @@ export function useNotifications() {
     mutationFn: (id: string | number) =>
       api.patch(`/api/analysis/notifications/${id}/read`),
     onSuccess: (_data, id) => markNotificationRead(id),
+    onError: (error) => showError(error, "Could not mark the notification as read."),
   });
 
   const markAllRead = useMutation({
     mutationFn: () => api.patch("/api/analysis/notifications/read-all"),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["notifications"] });
+      showSuccess("Notifications marked as read.");
     },
+    onError: (error) => showError(error, "Could not mark notifications as read."),
   });
 
   return { query, markRead, markAllRead };

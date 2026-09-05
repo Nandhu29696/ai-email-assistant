@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import axios from "axios";
 import { Mail, Lock, Eye, EyeOff, AlertCircle } from "lucide-react";
 import { useAuthStore } from "@/store/authStore";
+import { showError } from "@/lib/notifications";
 
 export default function LoginPage() {
   const router   = useRouter();
@@ -48,6 +49,7 @@ export default function LoginPage() {
           ? err.response.data.detail
           : "Login failed. Please check your credentials.";
       setError(msg);
+          showError({ message: msg }, "Login failed.");
     } finally {
       setLoading(false);
     }

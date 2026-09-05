@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.database import SessionLocal
 from app.models.email import Email, EmailIntegration, AllowedDomain
+from app.utils.crypto import decrypt_token, encrypt_token
 
 # Cap concurrent AI-pipeline tasks so we never hold more than this
 # many DB connections simultaneously for analysis work.
@@ -88,10 +89,11 @@ async def sync_gmail_integration(integration_id: int) -> int:
         if not integration or not integration.access_token:
             return 0
 
-        access_token = integration.access_token
-        refresh_token = integration.refresh_token
+        access_token = decrypt_token(integration.access_token)
+        refresh_token = decrypt_token(integration.refresh_token)
         recipient_addr = integration.email_address
         integration_pk = integration.id
+        processing_mode = integration.processing_mode or "conversation"
 
     finally:
         db.close()
@@ -126,7 +128,7 @@ async def sync_gmail_integration(integration_id: int) -> int:
                 )
 
                 if row:
-                    row.access_token = creds.token
+                    row.access_token = encrypt_token(creds.token)
                     db2.commit()
 
             finally:
@@ -253,6 +255,52 @@ async def sync_gmail_integration(integration_id: int) -> int:
             if "@" in sender_email
             else ""
         )
+
+        # -----------------------------------------------------
+        # Document-intake pipeline branch (§1.1: processing_mode)
+        # Runs independently of the conversational flow below;
+        # for "document_intake"-only integrations we skip creating
+        # the conversational Email row entirely for this message.
+        # -----------------------------------------------------
+        if processing_mode in ("document_intake", "both"):
+            try:
+                received_at_for_intake = email_lib.utils.parsedate_to_datetime(date_str)
+            except Exception:
+                received_at_for_intake = datetime.now(timezone.utc)
+
+            plain_for_intake, _html_for_intake = _extract_gmail_body(msg.get("payload", {}))
+            intake_headers = dict(headers)
+            intake_headers["_body_plain"] = plain_for_intake
+
+            from app.services.document_intake.pipeline import (
+                process_document_intake_email, IntakeEmailContext,
+            )
+
+            ctx = IntakeEmailContext(
+                gmail_message_id=gmail_msg_id,
+                stored_message_id=stored_message_id,
+                thread_id=thread_id,
+                headers=intake_headers,
+                sender_name=sender_name,
+                sender_email=sender_email,
+                recipient_email=recipient_addr,
+                subject=subject,
+                received_at=received_at_for_intake,
+                payload=msg.get("payload", {}),
+            )
+
+            try:
+                await process_document_intake_email(integration_pk, service, ctx)
+            except Exception as exc:
+                logger.error(f"[gmail_sync] Document intake pipeline failed for {gmail_msg_id}: {exc}")
+
+            # The pipeline has durably created or found the batch. Do this even
+            # for a failed terminal status so the same unread message is not
+            # submitted on every polling cycle.
+            _mark_message_read(service, gmail_msg_id)
+
+            if processing_mode == "document_intake":
+                continue
 
         # -----------------------------------------------------
         # Duplicate check
@@ -421,6 +469,20 @@ async def sync_gmail_integration(integration_id: int) -> int:
     for email_id in new_email_ids:
         _schedule_analysis(email_id)
 
+    status_db = SessionLocal()
+    try:
+        row = status_db.query(EmailIntegration).filter(EmailIntegration.id == integration_pk).first()
+        if row:
+            row.last_sync_at = datetime.now(timezone.utc)
+            row.last_email_processed_at = datetime.now(timezone.utc) if new_count else row.last_email_processed_at
+            row.health_status = "healthy"
+            row.health_message = f"Fetched {new_count} new email(s)"
+            status_db.commit()
+    except Exception as exc:
+        logger.warning(f"[gmail_sync] Failed to update health status: {exc}")
+        status_db.rollback()
+    finally:
+        status_db.close()
     return new_count
 
 
@@ -458,27 +520,7 @@ def _send_domain_rejection(
         send_body["threadId"] = thread_id
 
     try:
-        next_page_token = None
-        while True:
-            result = (
-                service.users()
-                .messages()
-                .list(
-                    userId="me",
-                    q="is:unread in:inbox",
-                    maxResults=100,
-                    pageToken=next_page_token,
-                )
-                .execute()
-            )
-
-            messages.extend(result.get("messages", []))
-
-            next_page_token = result.get("nextPageToken")
-
-            if not next_page_token:
-                break
-
+        service.users().messages().send(userId="me", body=send_body).execute()
         logger.info(
             f"[gmail_sync] Domain rejection auto-reply sent to {sender_addr}"
         )
@@ -548,6 +590,8 @@ async def start_email_poller():
         while True:
             try:
                 await sync_all_gmail()
+                from app.services.document_intake.provider_sync import sync_all_document_providers
+                await sync_all_document_providers()
             except Exception as exc:
                 logger.error(
                     f"[gmail_sync] Poller cycle failed: {exc}"

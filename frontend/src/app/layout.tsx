@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "react-notifications/lib/notifications.css";
 import Providers from "./providers";
 
 export const metadata: Metadata = {

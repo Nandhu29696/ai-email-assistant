@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api";
+import { showError, showSuccess } from "@/lib/notifications";
 import type { EmailReply, ReplyCreate } from "@/types";
 
 type EntityId = string | number;
@@ -22,7 +23,9 @@ export function useCreateReply(emailId: EntityId) {
       api.post<EmailReply>(`/api/emails/${emailId}/replies`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["replies", emailId] });
+      showSuccess("Reply draft saved.");
     },
+    onError: (error) => showError(error, "Could not save the reply draft."),
   });
 }
 
@@ -33,7 +36,9 @@ export function useUpdateReply(emailId: EntityId, replyId: EntityId) {
       api.patch<EmailReply>(`/api/emails/${emailId}/replies/${replyId}`, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["replies", emailId] });
+      showSuccess("Reply draft updated.");
     },
+    onError: (error) => showError(error, "Could not update the reply draft."),
   });
 }
 
@@ -44,6 +49,8 @@ export function useSendReply(emailId: EntityId) {
       api.post<EmailReply>(`/api/emails/${emailId}/replies/${replyId}/send`),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["replies", emailId] });
+      showSuccess("Reply sent.");
     },
+    onError: (error) => showError(error, "Could not send the reply."),
   });
 }

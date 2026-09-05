@@ -6,6 +6,7 @@ from __future__ import annotations
 import imaplib
 import email
 import email.header
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Generator
 from loguru import logger
@@ -61,22 +62,55 @@ def _extract_body(msg: email.message.Message) -> tuple[str, str]:
     return plain, html
 
 
+def _extract_attachments(msg: email.message.Message) -> list[dict]:
+    attachments: list[dict] = []
+    for part in msg.walk():
+        filename = part.get_filename()
+        disposition = str(part.get("Content-Disposition", "")).lower()
+        if not filename or "attachment" not in disposition:
+            continue
+        data = part.get_payload(decode=True) or b""
+        attachments.append({
+            "filename": _decode_header(filename),
+            "content_type": part.get_content_type(),
+            "data": data,
+            "size_bytes": len(data),
+        })
+    return attachments
+
+
 class IMAPFetcher:
     """Fetch emails from any IMAP-compatible mailbox."""
 
-    def __init__(self, host: str, port: int, username: str, password: str):
+    def __init__(self, host: str, port: int, username: str, password: str, timeout: int = 30):
         self.host = host
         self.port = port
         self.username = username
         self.password = password
+        self.timeout = timeout
         self._conn: imaplib.IMAP4_SSL | None = None
 
+    def __enter__(self):
+        self.connect()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.disconnect()
+
     def connect(self):
-        self._conn = imaplib.IMAP4_SSL(self.host, self.port)
-        self._conn.login(self.username, self.password)
+        try:
+            self._conn = imaplib.IMAP4_SSL(self.host, self.port, timeout=self.timeout)
+            self._conn.login(self.username, self.password)
+        except Exception as exc:
+            logger.error(f"[IMAPFetcher] Failed to connect to {self.host}:{self.port} - {exc}")
+            raise
 
     def disconnect(self):
         if self._conn:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
             try:
                 self._conn.logout()
             except Exception:
@@ -104,6 +138,7 @@ class IMAPFetcher:
                 date_str  = msg.get("Date", "")
                 message_id = msg.get("Message-ID", uid.decode())
                 plain, html = _extract_body(msg)
+                attachments = _extract_attachments(msg)
 
                 try:
                     received_at = email.utils.parsedate_to_datetime(date_str)
@@ -119,6 +154,9 @@ class IMAPFetcher:
                     "body_html": html,
                     "received_at": received_at,
                     "thread_id": msg.get("In-Reply-To"),
+                    "headers": {key.lower(): _decode_header(value) for key, value in msg.items()},
+                    "attachments": attachments,
+                    "uid": uid.decode(errors="replace"),
                 }
             except Exception as exc:
                 logger.warning(f"Failed to parse email uid={uid}: {exc}")

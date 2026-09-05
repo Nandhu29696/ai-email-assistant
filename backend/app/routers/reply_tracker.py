@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.database import get_db
-from app.models.email import Email, EmailReply, EmailResponseTracker, EmailAnalysis
+from app.models.email import Email, EmailReply, EmailResponseTracker, EmailAnalysis, EmailIntegration
 from app.routers.auth import get_current_user, require_admin, _log_audit, _get_ip
 from app.models.user import User
 
@@ -45,6 +45,60 @@ def _ensure_tracker(db: Session, email_id: int) -> EmailResponseTracker:
     return tracker
 
 
+def record_reply_sent(db: Session, email_id: int, reply_id: int, user_id: int | None = None) -> EmailResponseTracker:
+    """Update tracker when an email reply has been sent."""
+    tracker = _ensure_tracker(db, email_id)
+    email_obj = db.query(Email).filter(Email.id == email_id).first()
+    analysis = email_obj.analysis if email_obj else None
+
+    now = datetime.now(timezone.utc)
+    received_at = email_obj.received_at if email_obj else now
+    diff_minutes = max(0, int((now - received_at).total_seconds() / 60))
+
+    priority = analysis.priority if analysis else "medium"
+    threshold = SLA_THRESHOLDS.get(priority, 1440)
+
+    tracker.reply_id = reply_id
+    tracker.responded_by_user_id = user_id
+    tracker.status = "replied"
+    if tracker.first_response_minutes is None:
+        tracker.first_response_minutes = diff_minutes
+    tracker.sla_breach = diff_minutes > threshold
+
+    db.commit()
+    db.refresh(tracker)
+    return tracker
+
+
+def evaluate_all_pending_slas(db: Session) -> int:
+    """Batch-check pending emails and mark SLA breaches."""
+    now = datetime.now(timezone.utc)
+    pending_trackers = (
+        db.query(EmailResponseTracker)
+        .join(Email, EmailResponseTracker.email_id == Email.id)
+        .filter(EmailResponseTracker.status == "pending", EmailResponseTracker.sla_breach == False)
+        .all()
+    )
+
+    breach_count = 0
+    for t in pending_trackers:
+        email = t.email
+        if not email or not email.received_at:
+            continue
+        analysis = email.analysis
+        priority = analysis.priority if analysis else "medium"
+        threshold = SLA_THRESHOLDS.get(priority, 1440)
+        elapsed_minutes = int((now - email.received_at).total_seconds() / 60)
+
+        if elapsed_minutes > threshold:
+            t.sla_breach = True
+            breach_count += 1
+
+    if breach_count > 0:
+        db.commit()
+    return breach_count
+
+
 @router.get("")
 def list_trackers(
     db: Session = Depends(get_db),
@@ -62,6 +116,10 @@ def list_trackers(
         .join(Email, EmailResponseTracker.email_id == Email.id)
         .filter(Email.received_at >= since)
     )
+    if current_user.role != "admin":
+        q = q.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
 
     if status:
         q = q.filter(EmailResponseTracker.status == status)
@@ -119,22 +177,44 @@ def tracker_summary(
         .group_by(EmailResponseTracker.status)
         .all()
     )
+    if current_user.role != "admin":
+        status_rows = (
+            db.query(EmailResponseTracker.status, func.count(EmailResponseTracker.id))
+            .join(Email, EmailResponseTracker.email_id == Email.id)
+            .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
+            .filter(
+                Email.received_at >= since,
+                EmailIntegration.owner_user_id == current_user.id,
+            )
+            .group_by(EmailResponseTracker.status)
+            .all()
+        )
     status_map = {r[0]: r[1] for r in status_rows}
 
     total_tracked = sum(status_map.values())
-    sla_breaches  = db.query(func.count(EmailResponseTracker.id)).join(
+    breach_query = db.query(func.count(EmailResponseTracker.id)).join(
         Email, EmailResponseTracker.email_id == Email.id
     ).filter(
         Email.received_at >= since,
         EmailResponseTracker.sla_breach == True,
-    ).scalar() or 0
+    )
+    if current_user.role != "admin":
+        breach_query = breach_query.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
+    sla_breaches = breach_query.scalar() or 0
 
-    avg_response = db.query(func.avg(EmailResponseTracker.first_response_minutes)).join(
+    avg_query = db.query(func.avg(EmailResponseTracker.first_response_minutes)).join(
         Email, EmailResponseTracker.email_id == Email.id
     ).filter(
         Email.received_at >= since,
         EmailResponseTracker.first_response_minutes.isnot(None),
-    ).scalar() or 0
+    )
+    if current_user.role != "admin":
+        avg_query = avg_query.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
+    avg_response = avg_query.scalar() or 0
 
     # Priority breakdown of breaches
     breach_by_priority = (
@@ -148,6 +228,20 @@ def tracker_summary(
         .group_by(EmailAnalysis.priority)
         .all()
     )
+    if current_user.role != "admin":
+        breach_by_priority = (
+            db.query(EmailAnalysis.priority, func.count(EmailResponseTracker.id))
+            .join(EmailResponseTracker, EmailAnalysis.email_id == EmailResponseTracker.email_id)
+            .join(Email, EmailResponseTracker.email_id == Email.id)
+            .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
+            .filter(
+                Email.received_at >= since,
+                EmailResponseTracker.sla_breach == True,
+                EmailIntegration.owner_user_id == current_user.id,
+            )
+            .group_by(EmailAnalysis.priority)
+            .all()
+        )
 
     return {
         "period_days": days,
@@ -166,7 +260,12 @@ def get_tracker(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    email = db.query(Email).filter(Email.id == email_id).first()
+    email_query = db.query(Email).filter(Email.id == email_id)
+    if current_user.role != "admin":
+        email_query = email_query.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
+    email = email_query.first()
     if not email:
         raise HTTPException(status_code=404, detail="Email not found")
     tracker = _ensure_tracker(db, email_id)
@@ -195,7 +294,12 @@ def update_tracker(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    email = db.query(Email).filter(Email.id == email_id).first()
+    email_query = db.query(Email).filter(Email.id == email_id)
+    if current_user.role != "admin":
+        email_query = email_query.join(EmailIntegration, Email.integration_id == EmailIntegration.id).filter(
+            EmailIntegration.owner_user_id == current_user.id
+        )
+    email = email_query.first()
     if not email:
         raise HTTPException(status_code=404, detail="Email not found")
 
