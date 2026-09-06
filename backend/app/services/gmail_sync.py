@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import email as email_lib
-import email.utils
+from email.utils import parseaddr, parsedate_to_datetime
 from datetime import datetime, timezone
+from typing import Any, cast
 
 from loguru import logger
 from sqlalchemy.exc import IntegrityError
@@ -34,6 +34,31 @@ def _mark_message_read(service, msg_id: str) -> None:
         ).execute()
     except Exception as exc:
         logger.warning(f"[gmail_sync] Failed to mark blocked message {msg_id} as read: {exc}")
+
+
+def _is_automated_or_self_message(
+    headers: dict[str, str],
+    sender_email: str,
+    recipient_email: str,
+) -> bool:
+    """Identify messages that should not receive an automated rejection reply."""
+    sender = sender_email.strip().lower()
+    recipient = recipient_email.strip().lower()
+    if sender and recipient and sender == recipient:
+        return True
+
+    normalized_headers = {
+        key.strip().lower(): str(value).strip().lower()
+        for key, value in headers.items()
+    }
+    return any(
+        normalized_headers.get(header, "") in values
+        for header, values in {
+            "auto-submitted": {"auto-generated", "auto-replied", "auto-notified"},
+            "precedence": {"bulk", "junk", "list"},
+            "x-auto-response-suppress": {"all", "auto-reply"},
+        }.items()
+    )
 
 
 # ── Body extraction ───────────────────────────────────────────
@@ -86,14 +111,20 @@ async def sync_gmail_integration(integration_id: int) -> int:
             .first()
         )
 
-        if not integration or not integration.access_token:
+        if integration is None or integration.access_token is None:
             return 0
 
-        access_token = decrypt_token(integration.access_token)
-        refresh_token = decrypt_token(integration.refresh_token)
-        recipient_addr = integration.email_address
-        integration_pk = integration.id
-        processing_mode = integration.processing_mode or "conversation"
+        access_token = decrypt_token(cast(str | None, integration.access_token))
+        refresh_token = decrypt_token(cast(str | None, integration.refresh_token))
+        recipient_addr = cast(str, integration.email_address)
+        integration_pk = cast(int, integration.id)
+        configured_processing_mode = cast(str | None, integration.processing_mode)
+        processing_mode = configured_processing_mode or "conversation"
+        conversation_analysis_enabled = (
+            cast(bool, integration.conversation_analysis_enabled)
+            if integration.conversation_analysis_enabled is not None
+            else True
+        )
 
     finally:
         db.close()
@@ -128,7 +159,7 @@ async def sync_gmail_integration(integration_id: int) -> int:
                 )
 
                 if row:
-                    row.access_token = encrypt_token(creds.token)
+                    setattr(row, "access_token", encrypt_token(creds.token))
                     db2.commit()
 
             finally:
@@ -247,7 +278,7 @@ async def sync_gmail_integration(integration_id: int) -> int:
         )
 
         sender_name, sender_email = (
-            email_lib.utils.parseaddr(from_raw)
+            parseaddr(from_raw)
         )
 
         sender_domain = (
@@ -264,7 +295,7 @@ async def sync_gmail_integration(integration_id: int) -> int:
         # -----------------------------------------------------
         if processing_mode in ("document_intake", "both"):
             try:
-                received_at_for_intake = email_lib.utils.parsedate_to_datetime(date_str)
+                received_at_for_intake = parsedate_to_datetime(date_str)
             except Exception:
                 received_at_for_intake = datetime.now(timezone.utc)
 
@@ -342,13 +373,16 @@ async def sync_gmail_integration(integration_id: int) -> int:
 
             sender_lower = sender_email.lower()
 
-            is_system_sender = (
+            is_system_sender = _is_automated_or_self_message(
+                headers,
+                sender_email,
+                recipient_addr,
+            ) or (
                 sender_lower.startswith("mailer-daemon")
                 or sender_lower.startswith("postmaster")
                 or "noreply" in sender_lower
                 or "no-reply" in sender_lower
-                or sender_domain
-                in {
+                or sender_domain in {
                     "google.com",
                     "googlemail.com",
                     "accounts.google.com",
@@ -359,7 +393,6 @@ async def sync_gmail_integration(integration_id: int) -> int:
                 try:
                     _send_domain_rejection(
                         service,
-                        gmail_msg_id,
                         sender_email,
                         recipient_addr,
                         subject,
@@ -382,7 +415,7 @@ async def sync_gmail_integration(integration_id: int) -> int:
         # -----------------------------------------------------
         try:
             received_at = (
-                email_lib.utils.parsedate_to_datetime(
+                parsedate_to_datetime(
                     date_str
                 )
             )
@@ -426,7 +459,7 @@ async def sync_gmail_integration(integration_id: int) -> int:
                 )
 
             new_email_ids.append(
-                email_obj.id
+                cast(int, email_obj.id)
             )
             new_count += 1
 
@@ -466,17 +499,18 @@ async def sync_gmail_integration(integration_id: int) -> int:
     # ---------------------------------------------------------
     # Queue AI analysis
     # ---------------------------------------------------------
-    for email_id in new_email_ids:
-        _schedule_analysis(email_id)
+    _queue_analysis_if_enabled(new_email_ids, conversation_analysis_enabled)
 
     status_db = SessionLocal()
     try:
         row = status_db.query(EmailIntegration).filter(EmailIntegration.id == integration_pk).first()
         if row:
-            row.last_sync_at = datetime.now(timezone.utc)
-            row.last_email_processed_at = datetime.now(timezone.utc) if new_count else row.last_email_processed_at
-            row.health_status = "healthy"
-            row.health_message = f"Fetched {new_count} new email(s)"
+            status_row = cast(Any, row)
+            status_row.last_sync_at = datetime.now(timezone.utc)
+            if new_count:
+                status_row.last_email_processed_at = datetime.now(timezone.utc)
+            status_row.health_status = "healthy"
+            status_row.health_message = f"Fetched {new_count} new email(s)"
             status_db.commit()
     except Exception as exc:
         logger.warning(f"[gmail_sync] Failed to update health status: {exc}")
@@ -555,6 +589,13 @@ def _schedule_analysis(email_id):
     asyncio.create_task(_run())
 
 
+def _queue_analysis_if_enabled(email_ids: list[int], enabled: bool | None) -> None:
+    """Queue conversational analysis only when the mailbox has it enabled."""
+    if enabled is not False:
+        for email_id in email_ids:
+            _schedule_analysis(email_id)
+
+
 # ── Sync all integrations ─────────────────────────────────────
 
 async def sync_all_gmail():
@@ -562,7 +603,7 @@ async def sync_all_gmail():
     db = SessionLocal()
     try:
         integration_ids = [
-            row.id
+            cast(int, row.id)
             for row in db.query(EmailIntegration).filter(
                 EmailIntegration.is_active == True,
                 EmailIntegration.provider == "gmail",
@@ -573,7 +614,7 @@ async def sync_all_gmail():
 
     total = 0
     for iid in integration_ids:
-        total += await sync_gmail_integration(iid)
+        total += await sync_gmail_integration(cast(int, iid))
 
     if total:
         logger.info(f"[gmail_sync] Fetched {total} new email(s) across all integrations")

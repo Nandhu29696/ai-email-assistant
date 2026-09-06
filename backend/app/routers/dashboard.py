@@ -24,91 +24,66 @@ def get_stats(db: Session = Depends(get_db), current_user: User = Depends(get_cu
     """Return aggregate dashboard statistics."""
     owner_id = None if current_user.role == "admin" else current_user.id
 
-    def scoped_email_query():
-        query = db.query(Email).join(EmailIntegration, Email.integration_id == EmailIntegration.id)
-        return query.filter(EmailIntegration.owner_user_id == owner_id) if owner_id is not None else query
+    email_query = db.query(
+        func.count(Email.id),
+        func.sum(case((Email.is_read == False, 1), else_=0)),
+        func.sum(case((Email.processed_at.isnot(None), 1), else_=0)),
+    ).join(EmailIntegration, Email.integration_id == EmailIntegration.id)
+    if owner_id is not None:
+        email_query = email_query.filter(EmailIntegration.owner_user_id == owner_id)
+    total, unread, processed = email_query.one()
 
-    total_query = scoped_email_query()
-    total       = total_query.with_entities(func.count(Email.id)).scalar() or 0
-    unread      = total_query.filter(Email.is_read == False).with_entities(func.count(Email.id)).scalar() or 0
-    processed   = total_query.filter(Email.processed_at.isnot(None)).with_entities(func.count(Email.id)).scalar() or 0
-
-    # Sentiment breakdown
-    sentiment_rows = (
-        db.query(EmailAnalysis.sentiment, func.count(EmailAnalysis.id))
-        .join(Email, Email.id == EmailAnalysis.email_id)
-        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
-        .filter(EmailAnalysis.sentiment.isnot(None))
-        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
-        .group_by(EmailAnalysis.sentiment)
-        .all()
+    analysis_query = db.query(
+        func.sum(case((EmailAnalysis.sentiment == "positive", 1), else_=0)),
+        func.sum(case((EmailAnalysis.sentiment == "neutral", 1), else_=0)),
+        func.sum(case((EmailAnalysis.sentiment == "negative", 1), else_=0)),
+        func.sum(case((EmailAnalysis.priority == "critical", 1), else_=0)),
+        func.sum(case((EmailAnalysis.priority == "high", 1), else_=0)),
+        func.sum(case((EmailAnalysis.priority == "medium", 1), else_=0)),
+        func.sum(case((EmailAnalysis.priority == "low", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "complaint", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "support", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "sales", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "refund", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "invoice", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "feedback", 1), else_=0)),
+        func.sum(case((EmailAnalysis.category == "general", 1), else_=0)),
+        func.avg(EmailAnalysis.sentiment_score),
+    ).join(Email, Email.id == EmailAnalysis.email_id).join(
+        EmailIntegration, Email.integration_id == EmailIntegration.id
     )
-    sentiment_map = {row[0]: row[1] for row in sentiment_rows}
+    if owner_id is not None:
+        analysis_query = analysis_query.filter(EmailIntegration.owner_user_id == owner_id)
+    (
+        positive, neutral, negative,
+        critical, high, medium, low,
+        complaint, support, sales, refund, invoice, feedback, general,
+        avg_score,
+    ) = analysis_query.one()
 
-    # Priority breakdown
-    priority_rows = (
-        db.query(EmailAnalysis.priority, func.count(EmailAnalysis.id))
-        .join(Email, Email.id == EmailAnalysis.email_id)
-        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
-        .filter(EmailAnalysis.priority.isnot(None))
-        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
-        .group_by(EmailAnalysis.priority)
-        .all()
-    )
-    priority_map = {row[0]: row[1] for row in priority_rows}
-
-    # Category breakdown
-    category_rows = (
-        db.query(EmailAnalysis.category, func.count(EmailAnalysis.id))
-        .join(Email, Email.id == EmailAnalysis.email_id)
-        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
-        .filter(EmailAnalysis.category.isnot(None))
-        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
-        .group_by(EmailAnalysis.category)
-        .all()
-    )
-    category_map = {row[0]: row[1] for row in category_rows}
-
-    # Average sentiment score
-    avg_score = (
-        db.query(func.avg(EmailAnalysis.sentiment_score))
-        .join(Email, Email.id == EmailAnalysis.email_id)
-        .join(EmailIntegration, Email.integration_id == EmailIntegration.id)
-        .filter(EmailAnalysis.sentiment_score.isnot(None))
-        .filter(EmailIntegration.owner_user_id == owner_id if owner_id is not None else True)
-        .scalar()
-    ) or 0.0
-
-    critical = priority_map.get("critical", 0)
+    total = total or 0
+    unread = unread or 0
+    processed = processed or 0
+    avg_score = avg_score or 0.0
 
     return DashboardStats(
         total_emails=total,
         unread_emails=unread,
         processed_emails=processed,
-        critical_emails=critical,
+        critical_emails=critical or 0,
         avg_sentiment_score=round(float(avg_score), 4),
         sentiment=SentimentBreakdown(
-            positive=sentiment_map.get("positive", 0),
-            neutral=sentiment_map.get("neutral", 0),
-            negative=sentiment_map.get("negative", 0),
+            positive=positive or 0, neutral=neutral or 0, negative=negative or 0,
         ),
         priority=PriorityBreakdown(
-            critical=priority_map.get("critical", 0),
-            high=priority_map.get("high", 0),
-            medium=priority_map.get("medium", 0),
-            low=priority_map.get("low", 0),
+            critical=critical or 0, high=high or 0, medium=medium or 0, low=low or 0,
         ),
         category=CategoryBreakdown(
-            complaint=category_map.get("complaint", 0),
-            support=category_map.get("support", 0),
-            sales=category_map.get("sales", 0),
-            refund=category_map.get("refund", 0),
-            invoice=category_map.get("invoice", 0),
-            feedback=category_map.get("feedback", 0),
-            general=category_map.get("general", 0),
+            complaint=complaint or 0, support=support or 0, sales=sales or 0,
+            refund=refund or 0, invoice=invoice or 0, feedback=feedback or 0,
+            general=general or 0,
         ),
     )
-
 
 @router.get("/trends", response_model=TrendsResponse)
 def get_trends(

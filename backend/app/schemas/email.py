@@ -2,7 +2,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 from typing import Any, List, Optional
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 # ── Lookup schemas ────────────────────────────────────────────
@@ -144,6 +144,7 @@ class IntegrationOut(BaseModel):
     batch_prefix: Optional[str] = None
     mailbox_type: Optional[str] = None
     processing_mode: Optional[str] = None
+    conversation_analysis_enabled: bool = True
     allowed_extensions: Optional[str] = None
     max_file_size_mb: Optional[int] = None
     success_auto_reply_enabled: bool = False
@@ -159,6 +160,16 @@ class IntegrationOut(BaseModel):
     health_status: str = "unknown"
     health_message: Optional[str] = None
     created_at: datetime
+
+    @field_validator(
+        "success_auto_reply_enabled",
+        "failure_auto_reply_enabled",
+        "callback_enabled",
+        mode="before",
+    )
+    @classmethod
+    def normalize_legacy_null_booleans(cls, value: Any) -> bool:
+        return False if value is None else value
 
     class Config:
         from_attributes = True

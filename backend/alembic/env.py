@@ -12,7 +12,9 @@ from app.models import *  # noqa: F401, F403 – register all models
 from app.config import settings
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# ConfigParser treats percent signs as interpolation markers. Database URLs
+# built from URL-encoded passwords must escape them before Alembic reads them.
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

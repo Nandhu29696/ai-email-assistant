@@ -1,6 +1,7 @@
 from pydantic_settings import BaseSettings
 from pydantic import model_validator
 from typing import Optional
+from pathlib import Path
 from urllib.parse import quote_plus
 
 
@@ -128,10 +129,12 @@ class Settings(BaseSettings):
     # ── Retention & Archival (open question #5) ───────────────
     DOCUMENT_INTAKE_DEFAULT_RETENTION_DAYS: int = 90
     RETENTION_CHECK_INTERVAL_SECONDS: int = 86400   # daily
-    RUN_BACKGROUND_WORKERS: bool = True
+    # Run polling in the dedicated worker process, not inside the API by default.
+    RUN_BACKGROUND_WORKERS: bool = False
+    API_REQUEST_LOG_MIN_MS: int = 500
 
     class Config:
-        env_file = ".env"
+        env_file = Path(__file__).resolve().parents[1] / ".env"
         extra = "ignore"
 
 

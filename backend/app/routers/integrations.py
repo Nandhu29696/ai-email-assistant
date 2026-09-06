@@ -616,10 +616,11 @@ def disconnect_integration(
 
 
 class IntegrationSettingsUpdate(BaseModel):
-    """Document-intake pipeline settings, configurable per integration (Admin Settings)."""
+    """Per-mailbox processing settings, configurable by the mailbox owner or an admin."""
     batch_prefix: Optional[str] = None
     mailbox_type: Optional[str] = None                 # PROD | UAT | DEV
     processing_mode: Optional[str] = None              # conversation | document_intake | both
+    conversation_analysis_enabled: Optional[bool] = None
     allowed_extensions: Optional[str] = None
     max_file_size_mb: Optional[int] = None
     auto_reply_no_attachment: Optional[bool] = None

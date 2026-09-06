@@ -1,4 +1,5 @@
 from datetime import datetime
+import sqlalchemy as sa
 from sqlalchemy import (
     Column, String, Text, Boolean, DateTime, ForeignKey,
     Numeric, SmallInteger, Integer, JSON
@@ -59,6 +60,7 @@ class EmailIntegration(Base):
     batch_prefix              = Column(String(10))
     mailbox_type               = Column(String(10), default="PROD")   # PROD | UAT | DEV
     processing_mode            = Column(String(20), default="conversation")  # conversation | document_intake | both
+    conversation_analysis_enabled = Column(Boolean, nullable=False, default=True, server_default=sa.true())
     allowed_extensions         = Column(String(100), default="pdf,doc,docx,tiff,tif")
     max_file_size_mb           = Column(Integer, default=25)
     auto_reply_no_attachment   = Column(Boolean, default=True)

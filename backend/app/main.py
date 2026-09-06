@@ -3,6 +3,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 import asyncio
+from typing import Any, cast
 
 from app.config import settings
 from app.database import SessionLocal
@@ -32,7 +33,7 @@ def _seed_lookups():
     try:
         if db.query(SentimentOption).count() == 0:
             db.bulk_insert_mappings(
-                SentimentOption,
+                cast(Any, SentimentOption),
                 [
                     {"value": "positive", "label": "Positive", "color": "green", "sort_order": 1},
                     {"value": "neutral", "label": "Neutral", "color": "gray", "sort_order": 2},
@@ -42,7 +43,7 @@ def _seed_lookups():
 
         if db.query(PriorityOption).count() == 0:
             db.bulk_insert_mappings(
-                PriorityOption,
+                cast(Any, PriorityOption),
                 [
                     {"value": "critical", "label": "Critical", "color": "red", "score": 4, "sort_order": 1},
                     {"value": "high", "label": "High", "color": "orange", "score": 3, "sort_order": 2},
@@ -53,7 +54,7 @@ def _seed_lookups():
 
         if db.query(CategoryOption).count() == 0:
             db.bulk_insert_mappings(
-                CategoryOption,
+                cast(Any, CategoryOption),
                 [
                     {"value": "complaint", "label": "Complaint", "description": "Customer complaints", "sort_order": 1},
                     {"value": "support", "label": "Support", "description": "Technical support requests", "sort_order": 2},
@@ -67,7 +68,7 @@ def _seed_lookups():
 
         if db.query(AllowedDomain).count() == 0:
             db.bulk_insert_mappings(
-                AllowedDomain,
+                cast(Any, AllowedDomain),
                 [
                     {"domain": "gmail.com", "is_active": True, "notes": "Google Gmail"},
                     {"domain": "outlook.com", "is_active": True, "notes": "Microsoft Outlook"},
@@ -185,7 +186,11 @@ async def websocket_notifications(websocket: WebSocket):
         await websocket.close(code=1008, reason="Invalid authentication token")
         return
 
-    await notification_manager.connect(websocket, user.id, user.role)
+    await notification_manager.connect(
+        websocket,
+        user_id,
+        cast(str, user.role),
+    )
 
     try:
         while True:

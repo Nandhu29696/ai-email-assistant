@@ -45,6 +45,10 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         elapsed  = int((time.perf_counter() - start) * 1000)
 
+        # Persist only slow requests; normal request telemetry belongs in logs.
+        if elapsed < settings.API_REQUEST_LOG_MIN_MS:
+            return response
+
         # Try to extract user_id from bearer token (best-effort — never crash)
         user_id: int | None = None
         try:
