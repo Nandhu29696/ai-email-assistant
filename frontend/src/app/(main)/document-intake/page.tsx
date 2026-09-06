@@ -86,6 +86,15 @@ export default function DocumentIntakePage() {
     }
   }, [reprocess.isPending, resendCallback.isPending]);
 
+  useEffect(() => {
+    if (batches.error) showError(batches.error, "Could not load document intake batches.");
+  }, [batches.error]);
+
+  function refreshBatches() {
+    batches.refetch();
+    showSuccess("Document intake refreshed.");
+  }
+
   const items = (batches.data?.items ?? []).filter((batch) => {
     const needle = search.trim().toLowerCase();
     return !needle || [batch.batch_no, batch.sender_email, batch.subject ?? ""].some((value) => value.toLowerCase().includes(needle));
@@ -100,7 +109,7 @@ export default function DocumentIntakePage() {
         <div>
           <div className="flex items-center gap-2"><span className="rounded-lg bg-blue-50 p-2 text-blue-700"><Inbox size={18} /></span><div><h1 className="text-xl font-bold text-slate-800">Document Intake</h1><p className="text-sm text-slate-500">Batch processing, attachment validation, and client callbacks</p></div></div>
         </div>
-        <button onClick={() => batches.refetch()} disabled={batches.isFetching} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 shadow-sm hover:bg-slate-50 disabled:opacity-50">
+        <button onClick={refreshBatches} disabled={batches.isFetching} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 shadow-sm hover:bg-slate-50 disabled:opacity-50">
           <RefreshCw size={15} className={batches.isFetching ? "animate-spin" : ""} /> Refresh
         </button>
       </div>

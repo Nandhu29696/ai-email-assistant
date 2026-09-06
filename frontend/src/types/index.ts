@@ -51,6 +51,7 @@ export interface Integration {
   owner_user_id?: number | null;
   batch_prefix?: string | null; mailbox_type?: "PROD" | "UAT" | "DEV";
   processing_mode?: "conversation" | "document_intake" | "both";
+  conversation_analysis_enabled?: boolean;
   allowed_extensions?: string | null; max_file_size_mb?: number | null;
   success_auto_reply_enabled?: boolean; failure_auto_reply_enabled?: boolean;
   success_folder_label?: string | null; failed_folder_label?: string | null;

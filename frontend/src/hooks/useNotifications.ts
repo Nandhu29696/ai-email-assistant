@@ -66,7 +66,6 @@ export function useNotifications() {
             addNotification(data as Notification);
           }
           qc.invalidateQueries({ queryKey: ["notifications"] });
-          qc.invalidateQueries({ queryKey: ["emails"] });
         } catch {
           // ignore malformed messages
         }

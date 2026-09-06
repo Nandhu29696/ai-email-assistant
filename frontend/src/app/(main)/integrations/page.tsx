@@ -8,7 +8,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuthStore } from "@/store/authStore";
-import { showError, showSuccess } from "@/lib/notifications";
+import { showError, showInfo, showSuccess } from "@/lib/notifications";
 
 export default function IntegrationsPage() {
   const qc = useQueryClient();
@@ -61,6 +61,14 @@ export default function IntegrationsPage() {
     onError: (error) => showError(error, "Could not disconnect the integration."),
   });
 
+  function confirmDisconnect(integration: Integration) {
+    if (window.confirm(`Disconnect ${integration.email_address}? New emails will no longer be synchronized.`)) {
+      disconnect.mutate(integration.id);
+    } else {
+      showInfo("Disconnect cancelled.");
+    }
+  }
+
   const saveSettings = useMutation({
     mutationFn: async ({ id, values }: { id: number; values: Record<string, unknown> }) =>
       api.patch(`/api/integrations/${id}`, values),
@@ -85,8 +93,9 @@ export default function IntegrationsPage() {
       window.location.href = data.auth_url;
     } catch (err: any) {
       const message = err?.response?.data?.detail ?? "Failed to start Gmail OAuth. Check backend configuration.";
+      const status = err?.response?.status;
       setConfigError(message);
-      showError({ message }, "Gmail connection failed.");
+      showError({ message }, status ? `Gmail connection failed (${status}).` : "Gmail connection failed.");
     }
   };
 
@@ -145,7 +154,10 @@ export default function IntegrationsPage() {
 
       {/* Active integrations */}
       {!isLoading && integrations.length > 0 && (
-        <IntegrationTable integrations={integrations} onEdit={setEditingIntegration} onDisconnect={(id) => disconnect.mutate(id)} />
+        <>
+          <IntegrationTable integrations={integrations} onEdit={setEditingIntegration} onDisconnect={confirmDisconnect} />
+          <MailboxAnalysisSettings integrations={integrations} onSave={(id, enabled) => saveSettings.mutate({ id, values: { conversation_analysis_enabled: enabled } })} saving={saveSettings.isPending} />
+        </>
       )}
       {!isLoading && integrations.length === 0 && (
         <p className="text-sm text-slate-400">No email accounts connected.</p>
@@ -155,8 +167,23 @@ export default function IntegrationsPage() {
   );
 }
 
-function IntegrationTable({ integrations, onEdit, onDisconnect }: { integrations: Integration[]; onEdit: (integration: Integration) => void; onDisconnect: (id: number) => void }) {
-  return <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm"><table className="min-w-[980px] w-full text-sm"><thead className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-500"><tr><th className="px-5 py-4">Mailbox</th><th className="px-5 py-4">Mode</th><th className="px-5 py-4">Intake</th><th className="px-5 py-4">Health</th><th className="px-5 py-4">Notifications</th><th className="px-5 py-4 text-right">Actions</th></tr></thead><tbody className="divide-y divide-slate-100">{integrations.map((integration) => <tr key={integration.id} className="align-middle hover:bg-blue-50/40"><td className="px-5 py-4"><div className="flex items-center gap-3"><span className={`rounded-lg p-2 ${integration.provider === "gmail" ? "bg-red-100 text-red-600" : "bg-blue-100 text-blue-700"}`}><Mail size={16} /></span><div><p className="font-semibold text-slate-800">{integration.email_address}</p><p className="text-xs capitalize text-slate-400">{integration.provider} · {integration.mailbox_type ?? "PROD"}</p></div></div></td><td className="px-5 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium capitalize text-slate-600">{integration.processing_mode ?? "conversation"}</span></td><td className="px-5 py-4"><div className="text-slate-700">{integration.allowed_extensions ?? "pdf, doc, docx"}</div><p className="mt-1 text-xs text-slate-400">Up to {integration.max_file_size_mb ?? 25} MB</p></td><td className="px-5 py-4"><div className="flex items-center gap-1.5 text-xs font-medium"><span className={`h-2 w-2 rounded-full ${integration.health_status === "healthy" ? "bg-emerald-500" : integration.health_status === "error" ? "bg-red-500" : "bg-amber-400"}`} />{integration.health_status ?? "unknown"}</div><p className="mt-1 text-[11px] text-slate-400">Sync {formatIntegrationDate(integration.last_sync_at)}</p><p className="text-[11px] text-slate-400">Mail {formatIntegrationDate(integration.last_email_processed_at)}</p></td><td className="px-5 py-4"><div className="flex flex-wrap gap-1.5 text-xs">{integration.success_auto_reply_enabled && <span className="rounded bg-emerald-50 px-2 py-1 text-emerald-700">Success</span>}{integration.failure_auto_reply_enabled && <span className="rounded bg-amber-50 px-2 py-1 text-amber-700">Failure</span>}{!integration.success_auto_reply_enabled && !integration.failure_auto_reply_enabled && <span className="text-slate-400">Off</span>}</div></td><td className="px-5 py-4"><div className="flex justify-end gap-2"><button onClick={() => onEdit(integration)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-700"><Pencil size={13} /> Edit</button><button onClick={() => onDisconnect(integration.id)} title="Disconnect" className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:border-red-200 hover:text-red-600"><Trash2 size={14} /></button></div></td></tr>)}</tbody></table></div>;
+function MailboxAnalysisSettings({ integrations, onSave, saving }: { integrations: Integration[]; onSave: (id: number, enabled: boolean) => void; saving: boolean }) {
+  return <section className="rounded-2xl border border-blue-100 bg-blue-50/60 p-5">
+    <div className="mb-4">
+      <h2 className="text-sm font-semibold text-blue-950">Automatic conversation analysis</h2>
+      <p className="mt-1 text-xs text-blue-800/75">Choose which mailboxes should run AI analysis when new conversation emails arrive. Document intake remains controlled by each mailbox&apos;s processing mode.</p>
+    </div>
+    <div className="divide-y divide-blue-100 rounded-xl border border-blue-100 bg-white">
+      {integrations.map((integration) => <label key={integration.id} className="flex items-center justify-between gap-4 px-4 py-3 text-sm text-slate-700">
+        <span className="min-w-0"><span className="block truncate font-medium">{integration.email_address}</span><span className="block text-xs text-slate-400">{integration.provider} mailbox</span></span>
+        <span className="flex shrink-0 items-center gap-3"><span className={`text-xs font-medium ${integration.conversation_analysis_enabled === false ? "text-slate-400" : "text-blue-700"}`}>{integration.conversation_analysis_enabled === false ? "AI off" : "AI on"}</span><input type="checkbox" checked={integration.conversation_analysis_enabled !== false} disabled={saving} onChange={(event) => onSave(integration.id, event.target.checked)} /></span>
+      </label>)}
+    </div>
+  </section>;
+}
+
+function IntegrationTable({ integrations, onEdit, onDisconnect }: { integrations: Integration[]; onEdit: (integration: Integration) => void; onDisconnect: (integration: Integration) => void }) {
+  return <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm"><table className="min-w-[980px] w-full text-sm"><thead className="border-b border-slate-200 bg-slate-50 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-500"><tr><th className="px-5 py-4">Mailbox</th><th className="px-5 py-4">Mode</th><th className="px-5 py-4">Intake</th><th className="px-5 py-4">Health</th><th className="px-5 py-4">Notifications</th><th className="px-5 py-4 text-right">Actions</th></tr></thead><tbody className="divide-y divide-slate-100">{integrations.map((integration) => <tr key={integration.id} className="align-middle hover:bg-blue-50/40"><td className="px-5 py-4"><div className="flex items-center gap-3"><span className={`rounded-lg p-2 ${integration.provider === "gmail" ? "bg-red-100 text-red-600" : "bg-blue-100 text-blue-700"}`}><Mail size={16} /></span><div><p className="font-semibold text-slate-800">{integration.email_address}</p><p className="text-xs capitalize text-slate-400">{integration.provider} · {integration.mailbox_type ?? "PROD"}</p></div></div></td><td className="px-5 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium capitalize text-slate-600">{integration.processing_mode ?? "conversation"}</span></td><td className="px-5 py-4"><div className="text-slate-700">{integration.allowed_extensions ?? "pdf, doc, docx"}</div><p className="mt-1 text-xs text-slate-400">Up to {integration.max_file_size_mb ?? 25} MB</p></td><td className="px-5 py-4"><div className="flex items-center gap-1.5 text-xs font-medium"><span className={`h-2 w-2 rounded-full ${integration.health_status === "healthy" ? "bg-emerald-500" : integration.health_status === "error" ? "bg-red-500" : "bg-amber-400"}`} />{integration.health_status ?? "unknown"}</div><p className="mt-1 text-[11px] text-slate-400">Sync {formatIntegrationDate(integration.last_sync_at)}</p><p className="text-[11px] text-slate-400">Mail {formatIntegrationDate(integration.last_email_processed_at)}</p></td><td className="px-5 py-4"><div className="flex flex-wrap gap-1.5 text-xs">{integration.success_auto_reply_enabled && <span className="rounded bg-emerald-50 px-2 py-1 text-emerald-700">Success</span>}{integration.failure_auto_reply_enabled && <span className="rounded bg-amber-50 px-2 py-1 text-amber-700">Failure</span>}{!integration.success_auto_reply_enabled && !integration.failure_auto_reply_enabled && <span className="text-slate-400">Off</span>}</div></td><td className="px-5 py-4"><div className="flex justify-end gap-2"><button onClick={() => onEdit(integration)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-700"><Pencil size={13} /> Edit</button><button onClick={() => onDisconnect(integration)} title="Disconnect" className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:border-red-200 hover:text-red-600"><Trash2 size={14} /></button></div></td></tr>)}</tbody></table></div>;
 }
 
 function formatIntegrationDate(value?: string | null) {
@@ -168,7 +195,13 @@ function IntegrationEditModal({ integration, clients, draft, onChange, onSave, s
   const value = (field: string, fallback: unknown) => draft[field] ?? integration[field as keyof Integration] ?? fallback;
   const [templateDirty, setTemplateDirty] = useState(false);
   const requestClose = () => {
-    if ((Object.keys(draft).length > 0 || templateDirty) && !window.confirm("You have unsaved changes. Close without saving?")) return;
+    if (Object.keys(draft).length > 0 || templateDirty) {
+      if (!window.confirm("You have unsaved changes. Close without saving?")) {
+        showInfo("Your unsaved changes are still open.");
+        return;
+      }
+      showInfo("Unsaved changes discarded.");
+    }
     onClose();
   };
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm" onClick={requestClose}><div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}><div className="flex items-center justify-between border-b border-slate-200 px-6 py-4"><div><p className="text-xs font-semibold uppercase tracking-wide text-blue-600">Edit integration</p><h2 className="mt-1 text-lg font-bold text-slate-900">{integration.email_address}</h2></div><button onClick={requestClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Close"><X size={18} /></button></div><div className="overflow-y-auto p-6"><div className="mb-5 flex items-center gap-2 border-b border-slate-100 pb-3"><SlidersHorizontal size={17} className="text-slate-500" /><div><h3 className="text-sm font-semibold text-slate-800">Mailbox processing</h3><p className="text-xs text-slate-400">These changes apply to this mailbox only.</p></div></div><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3"><Field label="Batch prefix" value={value("batch_prefix", "")} onChange={(v) => onChange("batch_prefix", v)} placeholder="CRS" /><Field label="Allowed extensions" value={value("allowed_extensions", "pdf,doc,docx,tiff,tif")} onChange={(v) => onChange("allowed_extensions", v)} /><Field label="Max file size (MB)" type="number" value={value("max_file_size_mb", 25)} onChange={(v) => onChange("max_file_size_mb", Number(v))} /><Field label="Retention days" type="number" value={value("retention_days", 90)} onChange={(v) => onChange("retention_days", Number(v))} /><SelectField label="Mailbox type" value={value("mailbox_type", "PROD")} onChange={(v) => onChange("mailbox_type", v)} options={["PROD", "UAT", "DEV"]} /><SelectField label="Processing mode" value={value("processing_mode", "conversation")} onChange={(v) => onChange("processing_mode", v)} options={["conversation", "document_intake", "both"]} /><SelectField label="Storage provider" value={value("storage_provider", "local")} onChange={(v) => onChange("storage_provider", v)} options={["local", "azure_blob"]} /><Field label="Success folder" value={value("success_folder_label", "Processed/Success")} onChange={(v) => onChange("success_folder_label", v)} /><Field label="Failed folder" value={value("failed_folder_label", "Processed/Failed")} onChange={(v) => onChange("failed_folder_label", v)} /><SelectField label="Client owner" value={value("owner_user_id", "")} onChange={(v) => onChange("owner_user_id", v ? Number(v) : null)} options={["", ...clients.map((client) => String(client.id))]} optionLabels={["Unassigned", ...clients.map((client) => client.full_name || client.username)]} /><Field label="Callback URL" value={value("callback_webhook_url", "")} onChange={(v) => onChange("callback_webhook_url", v)} placeholder="https://..." /><Field label="Callback authorization" type="password" value={draft.callback_auth_header ?? ""} onChange={(v) => onChange("callback_auth_header", v)} placeholder="Bearer ..." /></div><div className="mt-5 rounded-xl border border-blue-100 bg-blue-50/60 p-4"><p className="text-xs font-semibold uppercase tracking-wide text-blue-800">Notifications</p><div className="mt-3 flex flex-wrap gap-5"><CheckField label="Success notification" checked={Boolean(value("success_auto_reply_enabled", false))} onChange={(v) => onChange("success_auto_reply_enabled", v)} /><CheckField label="Failure notification" checked={Boolean(value("failure_auto_reply_enabled", false))} onChange={(v) => onChange("failure_auto_reply_enabled", v)} /><CheckField label="Callback notifications" checked={Boolean(value("callback_enabled", false))} onChange={(v) => onChange("callback_enabled", v)} /></div></div><div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4"><p className="text-xs text-slate-400">Save processing settings and template changes separately.</p><button onClick={onSave} disabled={saving || Object.keys(draft).length === 0} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40">{saving ? "Saving..." : "Save settings"}</button></div><TemplateEditor integrationId={integration.id} onDirtyChange={setTemplateDirty} /></div></div></div>;
@@ -249,7 +282,7 @@ function TemplateEditor({ integrationId, onDirtyChange }: { integrationId: numbe
   return <div className="border-t border-slate-100 bg-slate-50/40 px-5 py-6">
     <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-start gap-3"><span className="rounded-lg bg-violet-100 p-2 text-violet-700"><Palette size={17} /></span><div><p className="flex items-center gap-2 text-sm font-semibold text-slate-800"><FileText size={15} className="text-violet-600" /> Auto-reply templates</p><p className="mt-1 text-xs text-slate-500">Customize the message, signature, and optional company logo for this mailbox.</p></div></div>
-      <select value={selectedKey} onChange={(event) => { setSelectedKey(event.target.value); setDraft(null); }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium capitalize text-slate-700 shadow-sm">
+      <select value={selectedKey} onChange={(event) => { if (templateDirty && !window.confirm("Switch templates and discard these unsaved changes?")) { showInfo("Template selection unchanged."); return; } setSelectedKey(event.target.value); setDraft(null); }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium capitalize text-slate-700 shadow-sm">
         {(templates.data ?? []).map((template) => <option key={template.template_key} value={template.template_key}>{template.template_key.replaceAll("_", " ")}</option>)}
       </select>
     </div>

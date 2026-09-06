@@ -83,56 +83,28 @@ export default function AnalyticsPage() {
         <div className="flex justify-center py-20"><LoadingSpinner size={36} /></div>
       ) : (
         <>
-          {/* Sentiment trend */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-5">
-            <h2 className="text-sm font-semibold text-slate-700 mb-4">Sentiment Trend — Last {period} Days</h2>
-            <ResponsiveContainer width="100%" height={250}>
-              <LineChart data={trends?.trends ?? []} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => v.slice(5)} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Legend />
-                <Line type="monotone" dataKey="positive" stroke={COLORS.positive} dot={false} strokeWidth={2} />
-                <Line type="monotone" dataKey="neutral"  stroke={COLORS.neutral}  dot={false} strokeWidth={2} />
-                <Line type="monotone" dataKey="negative" stroke={COLORS.negative} dot={false} strokeWidth={2} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-
-          {/* Volume bar chart */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-5">
-            <h2 className="text-sm font-semibold text-slate-700 mb-4">Daily Email Volume</h2>
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={trends?.trends ?? []} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => v.slice(5)} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="total" fill="#6366f1" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
           {/* Breakdowns row */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
             {/* Sentiment pie */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="flex min-h-[300px] flex-col rounded-2xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-semibold text-slate-700 mb-3">Sentiment Split</h2>
-              <ResponsiveContainer width="100%" height={200}>
+              <ResponsiveContainer width="100%" height={245}>
                 <PieChart>
-                  <Pie data={sentimentData} cx="50%" cy="50%" innerRadius={55} outerRadius={80} dataKey="value" paddingAngle={3}>
+                  <Pie data={sentimentData} cx="50%" cy="42%" innerRadius={55} outerRadius={78} dataKey="value" paddingAngle={3}>
                     {sentimentData.map((entry, i) => <Cell key={i} fill={entry.fill} />)}
                   </Pie>
                   <Tooltip />
-                  <Legend />
+                  <Legend verticalAlign="bottom" height={40} wrapperStyle={{ fontSize: 12 }} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
 
+
             {/* Priority bar */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="flex min-h-[300px] flex-col rounded-2xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-semibold text-slate-700 mb-3">Priority Breakdown</h2>
-              <ResponsiveContainer width="100%" height={200}>
-                <BarChart data={priorityData} layout="vertical" margin={{ left: 0, right: 20 }}>
+              <ResponsiveContainer width="100%" height={245}>
+                <BarChart data={priorityData} layout="vertical" margin={{ top: 4, left: 0, right: 12, bottom: 4 }}>
                   <XAxis type="number" tick={{ fontSize: 11 }} />
                   <YAxis type="category" dataKey="name" tick={{ fontSize: 11 }} width={60} />
                   <Tooltip />
@@ -144,19 +116,49 @@ export default function AnalyticsPage() {
             </div>
 
             {/* Category pie */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="flex min-h-[300px] flex-col rounded-2xl border border-slate-200 bg-white p-5">
               <h2 className="text-sm font-semibold text-slate-700 mb-3">Category Split</h2>
-              <ResponsiveContainer width="100%" height={200}>
+              <ResponsiveContainer width="100%" height={245}>
                 <PieChart>
-                  <Pie data={categoryData} cx="50%" cy="50%" outerRadius={80} dataKey="value" paddingAngle={2}>
+                  <Pie data={categoryData} cx="50%" cy="38%" outerRadius={78} dataKey="value" paddingAngle={2}>
                     {categoryData.map((_, i) => <Cell key={i} fill={CATEGORY_COLORS[i % CATEGORY_COLORS.length]} />)}
                   </Pie>
                   <Tooltip />
-                  <Legend iconSize={10} />
+                  <Legend verticalAlign="bottom" height={58} iconSize={10} wrapperStyle={{ fontSize: 12 }} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
           </div>
+
+          {/* Sentiment trend */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5">
+            <h2 className="text-sm font-semibold text-slate-700 mb-4">Sentiment Trend — Last {period} Days</h2>
+            <ResponsiveContainer width="100%" height={270}>
+              <LineChart data={trends?.trends ?? []} margin={{ top: 8, right: 20, left: 0, bottom: 8 }}>
+                <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => v.slice(5)} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Legend wrapperStyle={{ paddingTop: 10, fontSize: 12 }} />
+                <Line type="monotone" dataKey="positive" stroke={COLORS.positive} dot={false} strokeWidth={2} />
+                <Line type="monotone" dataKey="neutral"  stroke={COLORS.neutral}  dot={false} strokeWidth={2} />
+                <Line type="monotone" dataKey="negative" stroke={COLORS.negative} dot={false} strokeWidth={2} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+
+          {/* Volume bar chart */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5">
+            <h2 className="text-sm font-semibold text-slate-700 mb-4">Daily Email Volume</h2>
+            <ResponsiveContainer width="100%" height={240}>
+              <BarChart data={trends?.trends ?? []} margin={{ top: 8, right: 20, left: 0, bottom: 8 }}>
+                <XAxis dataKey="date" tick={{ fontSize: 11 }} tickFormatter={(v) => v.slice(5)} />
+                <YAxis tick={{ fontSize: 11 }} />
+                <Tooltip />
+                <Bar dataKey="total" fill="#6366f1" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
         </>
       )}
     </div>
